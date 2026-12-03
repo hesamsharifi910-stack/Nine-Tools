@@ -1,0 +1,6 @@
+-keepattributes *Annotation*
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class kotlinx.serialization.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn org.apache.commons.**
+-keep class com.tom_roush.pdfbox.** { *; }

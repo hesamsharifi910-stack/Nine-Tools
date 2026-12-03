@@ -1,0 +1,521 @@
+package com.nine.tools.feature.music
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.nine.tools.core.common.AppError
+import com.nine.tools.core.common.FormatUtils
+import com.nine.tools.core.common.LocalAppLanguage
+import com.nine.tools.core.common.OperationManager
+import com.nine.tools.core.common.OperationState
+import com.nine.tools.core.common.QualityPreset
+import com.nine.tools.core.common.ToolCategory
+import com.nine.tools.core.common.tr
+import com.nine.tools.core.database.HistoryRepository
+import com.nine.tools.core.media.AudioMetadata
+import com.nine.tools.core.media.AudioOutputFormat
+import com.nine.tools.core.media.AudioPcmEngine
+import com.nine.tools.core.media.AudioStreamInfo
+import com.nine.tools.core.media.AudioTagEditor
+import com.nine.tools.core.storage.NineToolsStorage
+import com.nine.tools.core.storage.SavedOutput
+import com.nine.tools.core.storage.StorageCategory
+import com.nine.tools.core.storage.toAppError
+import com.nine.tools.core.ui.components.ErrorBannerCard
+import com.nine.tools.core.ui.components.GlassCard
+import com.nine.tools.core.ui.components.OutputResultCard
+import com.nine.tools.core.ui.components.PrimaryStudioButton
+import com.nine.tools.core.ui.components.ProcessingProgressCard
+import com.nine.tools.core.ui.theme.JetBrainsMonoFontFamily
+import com.nine.tools.core.ui.theme.NinePalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+@Composable
+fun AudioConverterScreen(
+    pcmEngine: AudioPcmEngine,
+    storage: NineToolsStorage,
+    historyRepository: HistoryRepository,
+    defaultQuality: QualityPreset,
+    onOpenOutput: (SavedOutput) -> Unit,
+    onShareOutput: (SavedOutput) -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    val scope = rememberCoroutineScope()
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var fileName by remember { mutableStateOf("") }
+    var fileSize by remember { mutableStateOf(0L) }
+    var streamInfo by remember { mutableStateOf<AudioStreamInfo?>(null) }
+    var targetFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
+    var bitrateKbps by remember { mutableFloatStateOf(192f) }
+    var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            selectedUri = uri
+            val meta = storage.readInputMeta(uri)
+            fileName = meta.displayName
+            fileSize = meta.sizeBytes
+            opState = OperationState.Idle
+            scope.launch(Dispatchers.IO) {
+                streamInfo = runCatching { pcmEngine.inspectAudio(uri) }.getOrNull()
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { picker.launch(arrayOf("audio/*")) },
+                    modifier = Modifier.fillMaxWidth().testTag("pick_audio_convert")
+                ) {
+                    Icon(Icons.Filled.AudioFile, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr(lang, "انتخاب فایل صوتی", "Select Audio File"))
+                }
+                streamInfo?.let { info ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "$fileName • ${FormatUtils.formatFileSize(fileSize)}\n${info.mimeType} • ${info.sampleRate} Hz • ${info.channels}ch • ${FormatUtils.formatDurationMs(info.durationMs)}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NinePalette.EmeraldAccent
+                    )
+                }
+            }
+        }
+
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AudioOutputFormat.entries.forEach { fmt ->
+                        val supported = pcmEngine.hasHardwareOrPlatformEncoder(fmt.mimeType)
+                        FilterChip(
+                            selected = targetFormat == fmt,
+                            onClick = { targetFormat = fmt },
+                            label = { Text(if (supported) fmt.label else "${fmt.label} (N/A)") }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = tr(
+                        lang,
+                        "توضیح: انکود مستقیم MP3 در Android MediaCodec به‌صورت استاندارد ارائه نمی‌شود؛ M4A/AAC، WAV، OGG/Opus و FLAC (در دستگاه‌های پشتیبان) با کیفیت کامل تولید می‌شوند.",
+                        "Note: Standard Android MediaCodec does not ship a built-in MP3 encoder; M4A/AAC, WAV, OGG/Opus, and device-supported FLAC encode natively."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (targetFormat != AudioOutputFormat.WAV) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Bitrate: ${bitrateKbps.roundToInt()} kbps", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = bitrateKbps, onValueChange = { bitrateKbps = it }, valueRange = 64f..320f)
+                }
+            }
+        }
+
+        item {
+            PrimaryStudioButton(
+                text = tr(lang, "تبدیل واقعی و ذخیره صوت", "Convert & Save Audio"),
+                icon = Icons.Filled.SwapHoriz,
+                enabled = selectedUri != null && opState !is OperationState.Processing,
+                testTag = "run_audio_convert_button"
+            ) {
+                val uri = selectedUri ?: return@PrimaryStudioButton
+                if (!pcmEngine.hasHardwareOrPlatformEncoder(targetFormat.mimeType)) {
+                    opState = OperationState.Error(AppError.UnsupportedFormat(targetFormat.label))
+                    return@PrimaryStudioButton
+                }
+                scope.launch {
+                    val opId = OperationManager.start("تبدیل فرمت صوت", "Converting Audio")
+                    val tempPcm = storage.createTempWorkFile("aconv_", "pcm")
+                    val tempOut = storage.createTempWorkFile("aconv_out_", targetFormat.ext)
+                    opState = OperationState.Processing(0.1f, "در حال رمزگشایی...", "Decoding audio...")
+                    try {
+                        val targetRate = if (targetFormat == AudioOutputFormat.OGG) 48000 else 44100
+                        pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = targetRate) { p ->
+                            opState = OperationState.Processing(p * 0.55f, "رمزگشایی PCM...", "Decoding ${(p * 100).roundToInt()}%...")
+                        }
+                        pcmEngine.encodePcmToFormat(
+                            tempPcm, tempOut, targetFormat,
+                            sampleRate = targetRate, bitrateBps = bitrateKbps.roundToInt() * 1000
+                        ) { p ->
+                            opState = OperationState.Processing(0.55f + p * 0.45f, "ساخت ${targetFormat.ext.uppercase()}...", "Encoding ${(p * 100).roundToInt()}%...")
+                        }
+                        val saved = storage.saveFileToNineTools(
+                            tempOut, StorageCategory.MUSIC, "convert",
+                            "${fileName.substringBeforeLast('.')}_conv", targetFormat.ext, targetFormat.mimeType
+                        )
+                        historyRepository.recordSuccess(
+                            ToolCategory.MUSIC.id, "تبدیل فرمت موسیقی (${targetFormat.ext.uppercase()})", "Audio Converter (${targetFormat.ext.uppercase()})",
+                            fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes,
+                            "${FormatUtils.formatFileSize(fileSize)} -> ${FormatUtils.formatFileSize(saved.sizeBytes)}"
+                        )
+                        opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "تبدیل شد (${FormatUtils.formatFileSize(saved.sizeBytes)})", "Converted (${FormatUtils.formatFileSize(saved.sizeBytes)})")
+                    } catch (t: Throwable) {
+                        opState = OperationState.Error(t.toAppError())
+                    } finally {
+                        tempPcm.delete(); tempOut.delete()
+                        OperationManager.finish(opId)
+                    }
+                }
+            }
+        }
+
+        item {
+            when (val st = opState) {
+                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
+                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
+                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
+                OperationState.Idle -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+fun AudioMetadataScreen(
+    tagEditor: AudioTagEditor,
+    storage: NineToolsStorage,
+    historyRepository: HistoryRepository,
+    onOpenOutput: (SavedOutput) -> Unit,
+    onShareOutput: (SavedOutput) -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    val scope = rememberCoroutineScope()
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var fileName by remember { mutableStateOf("") }
+    var ext by remember { mutableStateOf("") }
+    var meta by remember { mutableStateOf(AudioMetadata()) }
+    var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            selectedUri = uri
+            val info = storage.readInputMeta(uri)
+            fileName = info.displayName
+            ext = info.extension.lowercase()
+            opState = OperationState.Idle
+            scope.launch { meta = tagEditor.readMetadata(uri, ext) }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            OutlinedButton(
+                onClick = { picker.launch(arrayOf("audio/*")) },
+                modifier = Modifier.fillMaxWidth().testTag("pick_audio_metadata")
+            ) {
+                Icon(Icons.Filled.AudioFile, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(tr(lang, "انتخاب فایل صوتی (پیشنهاد: MP3)", "Select Audio File (MP3 for full ID3 write)"))
+            }
+        }
+
+        if (selectedUri != null) {
+            if (!meta.editable) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
+                        Text(
+                            text = tr(
+                                lang,
+                                "فایل ${ext.uppercase()} انتخاب شده فقط برای مشاهده تگ‌ها است. نوشتن مستقیم ID3v2 بدون افت کیفیت در حال حاضر برای فایل‌های MP3 پشتیبانی می‌شود.",
+                                "Tag writing without re-encoding currently supports MP3 (ID3v2.3). ${ext.uppercase()} tags are shown read-only."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NinePalette.AmberAccent
+                        )
+                    }
+                }
+            }
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(value = meta.title, onValueChange = { meta = meta.copy(title = it) }, label = { Text("Title") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = meta.artist, onValueChange = { meta = meta.copy(artist = it) }, label = { Text("Artist") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = meta.album, onValueChange = { meta = meta.copy(album = it) }, label = { Text("Album") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = meta.albumArtist, onValueChange = { meta = meta.copy(albumArtist = it) }, label = { Text("Album Artist") }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = meta.genre, onValueChange = { meta = meta.copy(genre = it) }, label = { Text("Genre") }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = meta.year, onValueChange = { meta = meta.copy(year = it) }, label = { Text("Year") }, modifier = Modifier.weight(0.6f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = meta.trackNumber, onValueChange = { meta = meta.copy(trackNumber = it) }, label = { Text("Track #") }, modifier = Modifier.weight(0.6f))
+                        OutlinedTextField(value = meta.composer, onValueChange = { meta = meta.copy(composer = it) }, label = { Text("Composer") }, modifier = Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(value = meta.comment, onValueChange = { meta = meta.copy(comment = it) }, label = { Text("Comment") }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            item {
+                PrimaryStudioButton(
+                    text = tr(lang, "ذخیره تگ‌ها در فایل MP3", "Write ID3 Tags & Save"),
+                    icon = Icons.Filled.Save,
+                    enabled = meta.editable && opState !is OperationState.Processing,
+                    testTag = "save_audio_metadata_button"
+                ) {
+                    val uri = selectedUri ?: return@PrimaryStudioButton
+                    scope.launch {
+                        opState = OperationState.Processing(0.45f, "در حال نوشتن تگ‌های ID3v2...", "Writing ID3v2 tags...")
+                        val srcTemp = storage.copyUriToTempFile(uri, "id3_in_", "mp3")
+                        val outTemp = storage.createTempWorkFile("id3_out_", "mp3")
+                        try {
+                            tagEditor.writeMp3MetadataAndCover(srcTemp, outTemp, meta, meta.coverArtBytes, removeCover = false)
+                            val saved = storage.saveFileToNineTools(
+                                outTemp, StorageCategory.MUSIC, "metadata",
+                                "${fileName.substringBeforeLast('.')}_tagged", "mp3", "audio/mpeg"
+                            )
+                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "ویرایش تگ موسیقی", "Audio Metadata", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "تگ‌های فایل ذخیره شدند", "Tags written & saved")
+                        } catch (t: Throwable) {
+                            opState = OperationState.Error(t.toAppError())
+                        } finally {
+                            srcTemp.delete(); outTemp.delete()
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            when (val st = opState) {
+                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
+                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
+                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
+                OperationState.Idle -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+fun AlbumArtChangerScreen(
+    tagEditor: AudioTagEditor,
+    storage: NineToolsStorage,
+    historyRepository: HistoryRepository,
+    onOpenOutput: (SavedOutput) -> Unit,
+    onShareOutput: (SavedOutput) -> Unit
+) {
+    val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
+    var fileName by remember { mutableStateOf("") }
+    var ext by remember { mutableStateOf("") }
+    var meta by remember { mutableStateOf(AudioMetadata()) }
+    var previewCover by remember { mutableStateOf<Bitmap?>(null) }
+    var newCoverBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var removeCover by remember { mutableStateOf(false) }
+    var coverSizePx by remember { mutableFloatStateOf(600f) }
+    var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            audioUri = uri
+            val info = storage.readInputMeta(uri)
+            fileName = info.displayName
+            ext = info.extension.lowercase()
+            removeCover = false
+            newCoverBytes = null
+            opState = OperationState.Idle
+            scope.launch {
+                val m = tagEditor.readMetadata(uri, ext)
+                meta = m
+                previewCover = m.coverArtBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return@runCatching
+                    val side = min(bmp.width, bmp.height)
+                    val x = (bmp.width - side) / 2
+                    val y = (bmp.height - side) / 2
+                    val sq = Bitmap.createBitmap(bmp, x, y, side, side)
+                    val target = coverSizePx.roundToInt().coerceIn(300, 1024)
+                    val scaled = Bitmap.createScaledBitmap(sq, target, target, true)
+                    val baos = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                    newCoverBytes = baos.toByteArray()
+                    previewCover = scaled
+                    removeCover = false
+                    if (sq !== bmp) sq.recycle()
+                    bmp.recycle()
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            OutlinedButton(
+                onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                modifier = Modifier.fillMaxWidth().testTag("pick_audio_cover")
+            ) {
+                Icon(Icons.Filled.AudioFile, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(tr(lang, "انتخاب فایل موسیقی (MP3)", "Select Music File (MP3)"))
+            }
+        }
+
+        if (audioUri != null) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    if (previewCover != null && !removeCover) {
+                        Image(
+                            bitmap = previewCover!!.asImageBitmap(),
+                            contentDescription = "Album Art",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(180.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                        )
+                    } else {
+                        Text(
+                            text = tr(lang, "کاور وجود ندارد / حذف می‌شود", "No cover art / Will be removed"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(tr(lang, "اندازه برش مربعی کاور: ${coverSizePx.roundToInt()}×${coverSizePx.roundToInt()}", "Square Cover Size: ${coverSizePx.roundToInt()}×${coverSizePx.roundToInt()}"), style = MaterialTheme.typography.bodySmall)
+                    Slider(value = coverSizePx, onValueChange = { coverSizePx = it }, valueRange = 300f..1000f)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(lang, "انتخاب تصویر کاور", "Pick Cover"))
+                        }
+                        OutlinedButton(
+                            onClick = { removeCover = true; newCoverBytes = null; previewCover = null },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(lang, "حذف کاور", "Remove"))
+                        }
+                    }
+                }
+            }
+
+            item {
+                PrimaryStudioButton(
+                    text = tr(lang, "ذخیره فایل با کاور جدید", "Save Audio with Updated Cover"),
+                    icon = Icons.Filled.Save,
+                    enabled = meta.editable && opState !is OperationState.Processing,
+                    testTag = "save_album_art_button"
+                ) {
+                    val uri = audioUri ?: return@PrimaryStudioButton
+                    scope.launch {
+                        opState = OperationState.Processing(0.45f, "در حال جایگذاری کاور بدون تغییر صدا...", "Embedding album art...")
+                        val srcTemp = storage.copyUriToTempFile(uri, "art_in_", "mp3")
+                        val outTemp = storage.createTempWorkFile("art_out_", "mp3")
+                        try {
+                            tagEditor.writeMp3MetadataAndCover(
+                                srcTemp, outTemp, meta,
+                                coverArtBytes = newCoverBytes ?: meta.coverArtBytes,
+                                removeCover = removeCover
+                            )
+                            val saved = storage.saveFileToNineTools(
+                                outTemp, StorageCategory.MUSIC, "cover",
+                                "${fileName.substringBeforeLast('.')}_cover", "mp3", "audio/mpeg"
+                            )
+                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر کاور موسیقی", "Album Art Changer", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "کاور موسیقی بدون آسیب به صدا ذخیره شد", "Cover art updated losslessly")
+                        } catch (t: Throwable) {
+                            opState = OperationState.Error(t.toAppError())
+                        } finally {
+                            srcTemp.delete(); outTemp.delete()
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            when (val st = opState) {
+                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
+                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
+                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
+                OperationState.Idle -> Unit
+            }
+        }
+    }
+}

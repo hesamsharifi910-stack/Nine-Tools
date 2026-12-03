@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="nine_tools_internal_outputs" path="Nine Tools/" />
+    <external-files-path name="nine_tools_external_outputs" path="Nine Tools/" />
+</paths>

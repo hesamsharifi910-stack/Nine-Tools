@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.core.storage"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 33
@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":core:common"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.documentfile)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 }

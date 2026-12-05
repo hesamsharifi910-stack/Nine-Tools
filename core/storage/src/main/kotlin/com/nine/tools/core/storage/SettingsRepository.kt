@@ -3,7 +3,6 @@ package com.nine.tools.core.storage
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -11,6 +10,7 @@ import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.common.QualityPreset
 import com.nine.tools.core.common.ThemeMode
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.nineToolsDataStore: DataStore<Preferences> by preferencesDataStore(name = "nine_tools_settings")
@@ -21,7 +21,7 @@ data class AppSettings(
     val imageQuality: QualityPreset = QualityPreset.HIGH,
     val videoQuality: QualityPreset = QualityPreset.HIGH,
     val audioQuality: QualityPreset = QualityPreset.HIGH,
-    val permissionsOnboardingSeen: Boolean = false,
+    val safRootUri: String = "",
     val customStoragePathLabel: String = "Nine Tools/"
 )
 
@@ -32,7 +32,7 @@ class SettingsRepository(private val context: Context) {
         val IMAGE_QUALITY = stringPreferencesKey("image_quality")
         val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
-        val PERMISSIONS_SEEN = booleanPreferencesKey("permissions_seen")
+        val SAF_ROOT_URI = stringPreferencesKey("saf_root_uri")
         val STORAGE_LABEL = stringPreferencesKey("storage_label")
     }
 
@@ -53,10 +53,12 @@ class SettingsRepository(private val context: Context) {
             audioQuality = prefs[Keys.AUDIO_QUALITY]?.let { name ->
                 runCatching { QualityPreset.valueOf(name) }.getOrNull()
             } ?: QualityPreset.HIGH,
-            permissionsOnboardingSeen = prefs[Keys.PERMISSIONS_SEEN] ?: false,
+            safRootUri = prefs[Keys.SAF_ROOT_URI] ?: "",
             customStoragePathLabel = prefs[Keys.STORAGE_LABEL] ?: "Nine Tools/"
         )
     }
+
+    suspend fun currentSafRootUri(): String = settingsFlow.first().safRootUri
 
     suspend fun setLanguage(language: AppLanguage) {
         context.nineToolsDataStore.edit { it[Keys.LANGUAGE] = language.code }
@@ -78,11 +80,10 @@ class SettingsRepository(private val context: Context) {
         context.nineToolsDataStore.edit { it[Keys.AUDIO_QUALITY] = preset.name }
     }
 
-    suspend fun markPermissionsOnboardingSeen() {
-        context.nineToolsDataStore.edit { it[Keys.PERMISSIONS_SEEN] = true }
-    }
-
-    suspend fun setCustomStorageLabel(label: String) {
-        context.nineToolsDataStore.edit { it[Keys.STORAGE_LABEL] = label }
+    suspend fun setSafRootConfig(uriString: String, displayLabel: String) {
+        context.nineToolsDataStore.edit {
+            it[Keys.SAF_ROOT_URI] = uriString
+            it[Keys.STORAGE_LABEL] = displayLabel
+        }
     }
 }

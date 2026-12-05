@@ -37,6 +37,7 @@ import com.nine.tools.core.media.AudioPcmEngine
 import com.nine.tools.core.media.Media3Pipeline
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
+import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.ToolCardButton
 import com.nine.tools.core.ui.components.ToolPageHeader
 import com.nine.tools.core.ui.theme.NinePalette
@@ -81,45 +82,52 @@ fun VideosFeatureRoot(
         storage.shareUriIntent(out.uri.toString(), out.mimeType, out.fileName)?.let { runCatching { context.startActivity(it) } }
     }
 
-    if (activeTool == null) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    ToolPageHeader(
-                        title = tr(lang, "ابزارهای ویدئو", "Video Tools")
-                    )
+    NineAnimatedSwitch(
+        targetState = activeTool,
+        modifier = modifier.fillMaxSize(),
+        label = "videosToolSwitch"
+    ) { currentTool ->
+        if (currentTool == null) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        ToolPageHeader(
+                            title = tr(lang, "ابزارهای ویدئو", "Video Tools")
+                        )
+                    }
+                    items(VideoToolRoute.entries.size, key = { VideoToolRoute.entries[it].name }) { idx ->
+                        val tool = VideoToolRoute.entries[idx]
+                        ToolCardButton(
+                            title = tr(lang, tool.titleFa, tool.titleEn),
+                            icon = tool.icon,
+                            accent = if (tool.isAi) NinePalette.EmeraldAccent else Color(0xFF60A5FA),
+                            badge = if (tool.isAi) "AI ≤60s" else null,
+                            testTag = "video_tool_${tool.name.lowercase()}",
+                            modifier = Modifier.animateItem(),
+                            onClick = { activeTool = tool }
+                        )
+                    }
+                    item { Spacer(Modifier.height(14.dp)) }
                 }
-                items(VideoToolRoute.entries.size) { idx ->
-                    val tool = VideoToolRoute.entries[idx]
-                    ToolCardButton(
-                        title = tr(lang, tool.titleFa, tool.titleEn),
-                        icon = tool.icon,
-                        accent = if (tool.isAi) NinePalette.EmeraldAccent else Color(0xFF60A5FA),
-                        badge = if (tool.isAi) "AI ≤60s" else null,
-                        testTag = "video_tool_${tool.name.lowercase()}",
-                        onClick = { activeTool = tool }
-                    )
-                }
-                item { Spacer(Modifier.height(14.dp)) }
             }
-        }
-    } else {
-        Column(modifier = modifier.fillMaxSize()) {
-            ToolPageHeader(
-                title = tr(lang, activeTool!!.titleFa, activeTool!!.titleEn),
-                onBack = { activeTool = null }
-            )
-            when (activeTool!!) {
-                VideoToolRoute.CONVERT -> VideoConverterScreen(media3, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                VideoToolRoute.EXTRACT_AUDIO -> VideoToAudioScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)
-                VideoToolRoute.TRIM -> VideoTrimmerScreen(media3, storage, historyRepository, openSaved, shareSaved)
-                VideoToolRoute.METADATA -> VideoMetadataScreen(media3, storage, historyRepository, openSaved, shareSaved)
-                VideoToolRoute.MERGE -> VideoMergerScreen(media3, storage, historyRepository, openSaved, shareSaved)
-                VideoToolRoute.AI_SUBTITLE -> AiVideoSubtitleScreen(media3, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ToolPageHeader(
+                    title = tr(lang, currentTool.titleFa, currentTool.titleEn),
+                    onBack = { activeTool = null }
+                )
+                when (currentTool) {
+                    VideoToolRoute.CONVERT -> VideoConverterScreen(media3, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    VideoToolRoute.EXTRACT_AUDIO -> VideoToAudioScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)
+                    VideoToolRoute.TRIM -> VideoTrimmerScreen(media3, storage, historyRepository, openSaved, shareSaved)
+                    VideoToolRoute.METADATA -> VideoMetadataScreen(media3, storage, historyRepository, openSaved, shareSaved)
+                    VideoToolRoute.MERGE -> VideoMergerScreen(media3, storage, historyRepository, openSaved, shareSaved)
+                    VideoToolRoute.AI_SUBTITLE -> AiVideoSubtitleScreen(media3, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                }
             }
         }
     }

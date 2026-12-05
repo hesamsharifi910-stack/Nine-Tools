@@ -43,6 +43,9 @@ import com.nine.tools.core.ui.theme.NinePalette
 fun AboutScreen(
     onBack: () -> Unit,
     onOpenAiGuide: () -> Unit,
+    storageFolderLabel: String = "Nine Tools/",
+    hasSafFolder: Boolean = false,
+    onPickRootFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -51,7 +54,7 @@ fun AboutScreen(
     Column(modifier = modifier.fillMaxSize()) {
         ToolPageHeader(
             title = tr(lang, "درباره Nine Tools", "About Nine Tools"),
-            subtitle = "Nine Tools v1.0 • NINE",
+            subtitle = "Nine Tools v1.3 • NINE",
             onBack = onBack
         )
 
@@ -80,8 +83,8 @@ fun AboutScreen(
                         Text(
                             text = tr(
                                 lang,
-                                "برنامه Nine Tools ساخته شده با ❤️ برای شما دوستان!\n\nنسخه برنامه: v1.0\n\nNine Tools یکی از پروژه‌های NINE است.",
-                                "Nine Tools is made with ❤️ for you!\n\nApp Version: v1.0\n\nNine Tools is one of the projects by NINE."
+                                "برنامه Nine Tools ساخته شده با ❤️ برای شما دوستان!\n\nنسخه برنامه: v1.3\n\nNine Tools یکی از پروژه‌های NINE است.",
+                                "Nine Tools is made with ❤️ for you!\n\nApp Version: v1.3\n\nNine Tools is one of the projects by NINE."
                             ),
                             style = MaterialTheme.typography.bodyLarge
                         )
@@ -196,7 +199,7 @@ Once verification succeeds, all AI features become available. Availability depen
                             onClick = {
                                 val intent = Intent(Intent.ACTION_SENDTO).apply {
                                     data = Uri.parse("mailto:hesammeli26@gmail.com")
-                                    putExtra(Intent.EXTRA_SUBJECT, "Nine Tools v1.0 Feedback")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Nine Tools v1.3 Feedback")
                                 }
                                 runCatching { context.startActivity(intent) }
                             },
@@ -205,6 +208,41 @@ Once verification succeeds, all AI features become available. Availability depen
                             Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("hesammeli26@gmail.com", fontFamily = JetBrainsMonoFontFamily)
+                        }
+                    }
+                }
+
+                if (onPickRootFolder != null) {
+                    item {
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth().testTag("about_storage_folder_card"),
+                            borderColor = NinePalette.CyanAccent.copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = tr(lang, "پوشه ذخیره‌سازی Nine Tools", "Nine Tools Storage Folder"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (hasSafFolder) storageFolderLabel else tr(
+                                    lang,
+                                    "هنوز پوشه ریشه انتخاب نشده است. با انتخاب پوشه، زیرپوشه‌های Videos، APK Files، PDFs، Images و Music ساخته می‌شوند.",
+                                    "Root folder not selected yet. Selecting it creates Videos, APK Files, PDFs, Images, and Music inside Nine Tools."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onPickRootFolder,
+                                modifier = Modifier.fillMaxWidth().testTag("about_change_folder_button")
+                            ) {
+                                Text(
+                                    if (hasSafFolder) tr(lang, "تغییر پوشه ریشه", "Change Root Folder")
+                                    else tr(lang, "انتخاب پوشه ریشه", "Select Root Folder")
+                                )
+                            }
                         }
                     }
                 }

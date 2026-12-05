@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.feature.settings"
-    compileSdk = 37
+    compileSdk = 36
     defaultConfig { minSdk = 33 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

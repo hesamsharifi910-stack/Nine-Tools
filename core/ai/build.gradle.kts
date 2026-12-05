@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.core.ai"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 33
@@ -22,4 +22,5 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    testImplementation(libs.junit)
 }

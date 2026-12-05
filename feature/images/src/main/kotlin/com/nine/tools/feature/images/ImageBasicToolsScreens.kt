@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +96,7 @@ import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.OutputResultCard
 import com.nine.tools.core.ui.components.PrimaryStudioButton
 import com.nine.tools.core.ui.components.ProcessingProgressCard
+import com.nine.tools.core.ui.components.QualityPresetSelector
 import com.nine.tools.core.ui.theme.JetBrainsMonoFontFamily
 import com.nine.tools.core.ui.theme.NinePalette
 import kotlinx.coroutines.launch
@@ -115,6 +118,7 @@ fun ImageConverterScreen(
     var inputSize by remember { mutableStateOf(0L) }
     var inputExt by remember { mutableStateOf("") }
     var targetFormat by remember { mutableStateOf(ImageOutputFormat.WEBP) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var quality by remember { mutableFloatStateOf(defaultQuality.jpegQuality.toFloat()) }
     var jpegBgColor by remember { mutableIntStateOf(AndroidColor.WHITE) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
@@ -187,20 +191,16 @@ fun ImageConverterScreen(
                         )
                     }
                 }
-                if (targetFormat == ImageOutputFormat.AVIF && !engine.isAvifEncodeSupported()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = tr(
-                            lang,
-                            "توضیح: انکدر بومی AVIF در این دستگاه در دسترس نیست. لطفاً WEBP، PNG یا JPG انتخاب کنید.",
-                            "Note: Native AVIF encoding is unavailable on this device. Please select WEBP, PNG, or JPG."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NinePalette.AmberAccent
-                    )
-                }
                 if (targetFormat == ImageOutputFormat.JPEG || targetFormat == ImageOutputFormat.WEBP) {
                     Spacer(Modifier.height(10.dp))
+                    QualityPresetSelector(
+                        selected = qualityPreset,
+                        onSelect = {
+                            qualityPreset = it
+                            quality = it.jpegQuality.toFloat()
+                        }
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = tr(lang, "کیفیت: ${quality.roundToInt()}٪", "Quality: ${quality.roundToInt()}%"),
                         style = MaterialTheme.typography.bodyMedium
@@ -263,14 +263,23 @@ fun ImageConverterScreen(
                         opState = OperationState.Processing(0.65f, "در حال تبدیل فرمت...", "Encoding ${targetFormat.label}...")
                         val bytes = engine.encodeBitmapToBytes(bmp, targetFormat, quality.roundToInt(), jpegBgColor)
                         bmp.recycle()
-                        val saved = storage.saveBytesToNineTools(
-                            bytes = bytes,
-                            category = StorageCategory.PICTURES,
-                            subfolder = "convert",
-                            baseName = inputName.substringBeforeLast('.'),
-                            extension = targetFormat.ext,
-                            mimeType = targetFormat.mime
-                        )
+                        val tempOut = storage.createTempWorkFile("imgconv_", targetFormat.ext)
+                        val saved = try {
+                            tempOut.writeBytes(bytes)
+                            if (targetFormat == ImageOutputFormat.JPEG) {
+                                runCatching { engine.copyExifSafe(uri, tempOut) }
+                            }
+                            storage.saveFileToNineTools(
+                                sourceFile = tempOut,
+                                category = StorageCategory.IMAGES,
+                                subfolder = "convert",
+                                baseName = inputName.substringBeforeLast('.'),
+                                extension = targetFormat.ext,
+                                mimeType = targetFormat.mime
+                            )
+                        } finally {
+                            tempOut.delete()
+                        }
                         historyRepository.recordSuccess(
                             categoryId = ToolCategory.IMAGES.id,
                             operationNameFa = "تغییر فرمت عکس (${targetFormat.ext.uppercase()})",
@@ -331,6 +340,7 @@ fun ImageCompressorScreen(
     val lang = LocalAppLanguage.current
     val scope = rememberCoroutineScope()
     var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var quality by remember { mutableFloatStateOf(defaultQuality.jpegQuality.coerceAtMost(85).toFloat()) }
     var maxEdge by remember { mutableFloatStateOf(2048f) }
     var keepExif by remember { mutableStateOf(true) }
@@ -393,6 +403,14 @@ fun ImageCompressorScreen(
 
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
+                QualityPresetSelector(
+                    selected = qualityPreset,
+                    onSelect = {
+                        qualityPreset = it
+                        quality = it.jpegQuality.coerceAtMost(95).toFloat()
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = tr(lang, "کیفیت خروجی: ${quality.roundToInt()}٪", "Output Quality: ${quality.roundToInt()}%"),
                     style = MaterialTheme.typography.titleMedium
@@ -450,7 +468,7 @@ fun ImageCompressorScreen(
                             }
                             val saved = storage.saveFileToNineTools(
                                 sourceFile = temp,
-                                category = StorageCategory.PICTURES,
+                                category = StorageCategory.IMAGES,
                                 subfolder = "compress",
                                 baseName = "${meta.displayName.substringBeforeLast('.')}_cmp",
                                 extension = "jpg",
@@ -535,6 +553,8 @@ fun ImageCropperScreen(
     var cropHeightFrac by remember { mutableFloatStateOf(0.82f) }
     var centerXFrac by remember { mutableFloatStateOf(0.5f) }
     var centerYFrac by remember { mutableFloatStateOf(0.5f) }
+    var outputFormat by remember { mutableStateOf(ImageOutputFormat.JPEG) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -555,12 +575,13 @@ fun ImageCropperScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -579,23 +600,15 @@ fun ImageCropperScreen(
                     Text("${rotationDeg.toInt()}°")
                 }
             }
-        }
 
-        if (previewBmp != null) {
-            item {
+            if (previewBmp != null) {
                 val bmp = previewBmp!!
                 val imgAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = tr(lang, "کادر را لمس و جابه‌جا کنید", "Drag inside the frame to reposition crop"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(imgAspect.coerceIn(0.6f, 1.8f))
+                            .heightIn(max = 250.dp)
+                            .aspectRatio(imgAspect.coerceIn(0.6f, 1.9f))
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black)
                     ) {
@@ -622,7 +635,6 @@ fun ImageCropperScreen(
                             val boxH = size.height * cropHeightFrac
                             val left = (centerXFrac * size.width - boxW / 2f).coerceIn(0f, size.width - boxW)
                             val top = (centerYFrac * size.height - boxH / 2f).coerceIn(0f, size.height - boxH)
-                            // Dimmed outside
                             drawRect(Color.Black.copy(alpha = 0.45f), size = Size(size.width, top))
                             drawRect(Color.Black.copy(alpha = 0.45f), topLeft = Offset(0f, top + boxH), size = Size(size.width, size.height - top - boxH))
                             drawRect(Color.Black.copy(alpha = 0.45f), topLeft = Offset(0f, top), size = Size(left, boxH))
@@ -635,109 +647,140 @@ fun ImageCropperScreen(
                             )
                         }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = tr(lang, "کادر را لمس و جابه‌جا کنید", "Drag frame to reposition"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
+        if (previewBmp != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        }
 
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(tr(lang, "نسبت برش", "Aspect Ratio"), style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CropAspect.entries.forEach { a ->
-                        FilterChip(
-                            selected = aspect == a,
-                            onClick = {
-                                aspect = a
-                                val ratio = a.ratio
-                                val bmp = previewBmp
-                                if (ratio != null && bmp != null) {
-                                    val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                                    if (ratio >= imgR) {
-                                        cropWidthFrac = 0.85f
-                                        cropHeightFrac = (0.85f * imgR / ratio).coerceIn(0.2f, 0.95f)
-                                    } else {
-                                        cropHeightFrac = 0.85f
-                                        cropWidthFrac = (0.85f * ratio / imgR).coerceIn(0.2f, 0.95f)
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(tr(lang, "نسبت برش", "Aspect Ratio"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CropAspect.entries.forEach { a ->
+                            FilterChip(
+                                selected = aspect == a,
+                                onClick = {
+                                    aspect = a
+                                    val ratio = a.ratio
+                                    val bmp = previewBmp
+                                    if (ratio != null && bmp != null) {
+                                        val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                                        if (ratio >= imgR) {
+                                            cropWidthFrac = 0.85f
+                                            cropHeightFrac = (0.85f * imgR / ratio).coerceIn(0.2f, 0.95f)
+                                        } else {
+                                            cropHeightFrac = 0.85f
+                                            cropWidthFrac = (0.85f * ratio / imgR).coerceIn(0.2f, 0.95f)
+                                        }
+                                        centerXFrac = 0.5f
+                                        centerYFrac = 0.5f
                                     }
-                                    centerXFrac = 0.5f
-                                    centerYFrac = 0.5f
-                                }
-                            },
-                            label = { Text(a.label) }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(tr(lang, "بزرگ‌نمایی کادر عرض (${(cropWidthFrac * 100).roundToInt()}٪)", "Crop Width (${(cropWidthFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = cropWidthFrac,
-                    onValueChange = { w ->
-                        cropWidthFrac = w
-                        val ratio = aspect.ratio
-                        val bmp = previewBmp
-                        if (ratio != null && bmp != null) {
-                            val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                            cropHeightFrac = (w * imgR / ratio).coerceIn(0.15f, 1f)
+                                },
+                                label = { Text(a.label) }
+                            )
                         }
-                    },
-                    valueRange = 0.2f..1f
-                )
-                if (aspect == CropAspect.FREE) {
-                    Text(tr(lang, "ارتفاع کادر (${(cropHeightFrac * 100).roundToInt()}٪)", "Crop Height (${(cropHeightFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
-                    Slider(value = cropHeightFrac, onValueChange = { cropHeightFrac = it }, valueRange = 0.2f..1f)
-                }
-            }
-        }
-
-        item {
-            PrimaryStudioButton(
-                text = tr(lang, "برش و ذخیره تصویر", "Crop & Save"),
-                icon = Icons.Filled.Crop,
-                enabled = selectedUri != null && opState !is OperationState.Processing,
-                testTag = "crop_save_button"
-            ) {
-                val uri = selectedUri ?: return@PrimaryStudioButton
-                scope.launch {
-                    val opId = OperationManager.start("برش تصویر", "Cropping Image")
-                    opState = OperationState.Processing(0.4f, "در حال برش دقیق...", "Cropping image...")
-                    try {
-                        val full = engine.decodeSampledBitmap(uri, maxEdge = 4096)
-                        val left = (centerXFrac - cropWidthFrac / 2f).coerceIn(0f, 0.9f)
-                        val top = (centerYFrac - cropHeightFrac / 2f).coerceIn(0f, 0.9f)
-                        val right = (left + cropWidthFrac).coerceIn(left + 0.05f, 1f)
-                        val bottom = (top + cropHeightFrac).coerceIn(top + 0.05f, 1f)
-                        val cropped = engine.cropAndRotate(full, left, top, right, bottom, rotationDeg)
-                        if (cropped !== full) full.recycle()
-                        val bytes = engine.encodeBitmapToBytes(cropped, ImageOutputFormat.JPEG, defaultQuality.jpegQuality)
-                        cropped.recycle()
-                        val saved = storage.saveBytesToNineTools(
-                            bytes, StorageCategory.PICTURES, "resize",
-                            "${fileName.substringBeforeLast('.')}_crop", "jpg", "image/jpeg"
-                        )
-                        historyRepository.recordSuccess(
-                            ToolCategory.IMAGES.id, "برش تصویر", "Crop Image",
-                            fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes
-                        )
-                        opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "برش ذخیره شد", "Cropped image saved")
-                    } catch (t: Throwable) {
-                        opState = OperationState.Error(t.toAppError())
-                    } finally {
-                        OperationManager.finish(opId)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(lang, "بزرگ‌نمایی کادر عرض (${(cropWidthFrac * 100).roundToInt()}٪)", "Crop Width (${(cropWidthFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = cropWidthFrac,
+                        onValueChange = { w ->
+                            cropWidthFrac = w
+                            val ratio = aspect.ratio
+                            val bmp = previewBmp
+                            if (ratio != null && bmp != null) {
+                                val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                                cropHeightFrac = (w * imgR / ratio).coerceIn(0.15f, 1f)
+                            }
+                        },
+                        valueRange = 0.2f..1f
+                    )
+                    if (aspect == CropAspect.FREE) {
+                        Text(tr(lang, "ارتفاع کادر (${(cropHeightFrac * 100).roundToInt()}٪)", "Crop Height (${(cropHeightFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
+                        Slider(value = cropHeightFrac, onValueChange = { cropHeightFrac = it }, valueRange = 0.2f..1f)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ImageOutputFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = outputFormat == fmt,
+                                onClick = { outputFormat = fmt },
+                                label = { Text(fmt.label) }
+                            )
+                        }
+                    }
+                    if (outputFormat != ImageOutputFormat.PNG) {
+                        Spacer(Modifier.height(8.dp))
+                        QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
                     }
                 }
             }
-        }
 
-        item {
-            when (val st = opState) {
-                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
-                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
-                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
-                OperationState.Idle -> Unit
+            item {
+                PrimaryStudioButton(
+                    text = tr(lang, "برش و ذخیره تصویر", "Crop & Save"),
+                    icon = Icons.Filled.Crop,
+                    enabled = selectedUri != null && opState !is OperationState.Processing,
+                    testTag = "crop_save_button"
+                ) {
+                    val uri = selectedUri ?: return@PrimaryStudioButton
+                    scope.launch {
+                        val opId = OperationManager.start("برش تصویر", "Cropping Image")
+                        opState = OperationState.Processing(0.4f, "در حال برش دقیق...", "Cropping image...")
+                        try {
+                            val full = engine.decodeSampledBitmap(uri, maxEdge = 4096)
+                            val left = (centerXFrac - cropWidthFrac / 2f).coerceIn(0f, 0.9f)
+                            val top = (centerYFrac - cropHeightFrac / 2f).coerceIn(0f, 0.9f)
+                            val right = (left + cropWidthFrac).coerceIn(left + 0.05f, 1f)
+                            val bottom = (top + cropHeightFrac).coerceIn(top + 0.05f, 1f)
+                            val cropped = engine.cropAndRotate(full, left, top, right, bottom, rotationDeg)
+                            if (cropped !== full) full.recycle()
+                            val bytes = engine.encodeBitmapToBytes(cropped, outputFormat, qualityPreset.jpegQuality)
+                            cropped.recycle()
+                            val saved = storage.saveBytesToNineTools(
+                                bytes, StorageCategory.IMAGES, "resize",
+                                "${fileName.substringBeforeLast('.')}_crop", outputFormat.ext, outputFormat.mime
+                            )
+                            historyRepository.recordSuccess(
+                                ToolCategory.IMAGES.id, "برش تصویر", "Crop Image",
+                                fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes
+                            )
+                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "برش ذخیره شد", "Cropped image saved")
+                        } catch (t: Throwable) {
+                            opState = OperationState.Error(t.toAppError())
+                        } finally {
+                            OperationManager.finish(opId)
+                        }
+                    }
+                }
+            }
+
+            item {
+                when (val st = opState) {
+                    is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
+                    is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
+                    is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
+                    OperationState.Idle -> Unit
+                }
             }
         }
     }
@@ -761,6 +804,8 @@ fun ImageDimensionChangerScreen(
     var widthStr by remember { mutableStateOf("1080") }
     var heightStr by remember { mutableStateOf("1080") }
     var lockAspect by remember { mutableStateOf(false) }
+    var outputFormat by remember { mutableStateOf(ImageOutputFormat.PNG) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -875,6 +920,22 @@ fun ImageDimensionChangerScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ImageOutputFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = outputFormat == fmt,
+                            onClick = { outputFormat = fmt },
+                            label = { Text(fmt.label) }
+                        )
+                    }
+                }
+                if (outputFormat != ImageOutputFormat.PNG) {
+                    Spacer(Modifier.height(8.dp))
+                    QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                }
             }
         }
 
@@ -893,11 +954,11 @@ fun ImageDimensionChangerScreen(
                         val src = engine.decodeSampledBitmap(uri, maxEdge = 4096)
                         val resized = engine.resizeStretch(src, targetW, targetH)
                         if (resized !== src) src.recycle()
-                        val bytes = engine.encodeBitmapToBytes(resized, ImageOutputFormat.PNG, defaultQuality.jpegQuality)
+                        val bytes = engine.encodeBitmapToBytes(resized, outputFormat, qualityPreset.jpegQuality)
                         resized.recycle()
                         val saved = storage.saveBytesToNineTools(
-                            bytes, StorageCategory.PICTURES, "dimensions",
-                            "${fileName.substringBeforeLast('.')}_${targetW}x${targetH}", "png", "image/png"
+                            bytes, StorageCategory.IMAGES, "dimensions",
+                            "${fileName.substringBeforeLast('.')}_${targetW}x${targetH}", outputFormat.ext, outputFormat.mime
                         )
                         historyRepository.recordSuccess(
                             ToolCategory.IMAGES.id, "تغییر ابعاد (${targetW}×${targetH})", "Resize (${targetW}×${targetH})",
@@ -1051,7 +1112,7 @@ fun ImageMetadataScreen(
                                     val temp = storage.createTempWorkFile("exif_clean_", formatExt.lowercase().ifBlank { "jpg" })
                                     engine.writeEditedExif(uri, temp, ex, stripGps = true, stripAllNonEssential = true)
                                     val saved = storage.saveFileToNineTools(
-                                        temp, StorageCategory.PICTURES, "metadata",
+                                        temp, StorageCategory.IMAGES, "metadata",
                                         "${fileName.substringBeforeLast('.')}_clean",
                                         formatExt.lowercase().ifBlank { "jpg" }, "image/jpeg"
                                     )
@@ -1089,7 +1150,7 @@ fun ImageMetadataScreen(
                                     val temp = storage.createTempWorkFile("exif_edit_", formatExt.lowercase().ifBlank { "jpg" })
                                     engine.writeEditedExif(uri, temp, updated, stripGps = stripGps, stripAllNonEssential = false)
                                     val saved = storage.saveFileToNineTools(
-                                        temp, StorageCategory.PICTURES, "metadata",
+                                        temp, StorageCategory.IMAGES, "metadata",
                                         "${fileName.substringBeforeLast('.')}_exif",
                                         formatExt.lowercase().ifBlank { "jpg" }, "image/jpeg"
                                     )

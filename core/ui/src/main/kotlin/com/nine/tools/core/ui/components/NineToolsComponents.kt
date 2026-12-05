@@ -1,10 +1,20 @@
 package com.nine.tools.core.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -28,26 +38,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InstallMobile
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.Button
@@ -59,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -74,6 +86,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -93,20 +107,28 @@ fun NineToolsBackground(
     content: @Composable () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val topLeftColor by animateColorAsState(
+        targetValue = if (isDark) NinePalette.DeepBlueBlob.copy(alpha = 0.72f)
+        else NinePalette.LightBlueBlob.copy(alpha = 0.36f),
+        animationSpec = tween(320),
+        label = "bgTopLeft"
+    )
+    val bottomRightColor by animateColorAsState(
+        targetValue = if (isDark) NinePalette.DeepGreenBlob.copy(alpha = 0.72f)
+        else NinePalette.LightGreenBlob.copy(alpha = 0.32f),
+        animationSpec = tween(320),
+        label = "bgBottomRight"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val topLeftColor = if (isDark) NinePalette.DeepBlueBlob.copy(alpha = 0.72f)
-            else Color(0xFF93C5FD).copy(alpha = 0.55f)
-            val bottomRightColor = if (isDark) NinePalette.DeepGreenBlob.copy(alpha = 0.72f)
-            else Color(0xFF6EE7B7).copy(alpha = 0.50f)
-
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(topLeftColor, topLeftColor.copy(alpha = 0.25f), Color.Transparent),
+                    colors = listOf(topLeftColor, topLeftColor.copy(alpha = 0.22f), Color.Transparent),
                     center = Offset(size.width * 0.10f, size.height * 0.12f),
                     radius = size.maxDimension * 0.58f
                 ),
@@ -115,7 +137,7 @@ fun NineToolsBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(bottomRightColor, bottomRightColor.copy(alpha = 0.24f), Color.Transparent),
+                    colors = listOf(bottomRightColor, bottomRightColor.copy(alpha = 0.20f), Color.Transparent),
                     center = Offset(size.width * 0.90f, size.height * 0.88f),
                     radius = size.maxDimension * 0.62f
                 ),
@@ -124,6 +146,28 @@ fun NineToolsBackground(
             )
         }
         content()
+    }
+}
+
+@Composable
+fun <T> NineAnimatedSwitch(
+    targetState: T,
+    modifier: Modifier = Modifier,
+    label: String = "nineSwitch",
+    content: @Composable (T) -> Unit
+) {
+    AnimatedContent(
+        targetState = targetState,
+        modifier = modifier,
+        transitionSpec = {
+            (fadeIn(animationSpec = tween(260, easing = FastOutSlowInEasing)) +
+                slideInVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) { it / 18 }) togetherWith
+                (fadeOut(animationSpec = tween(180)) +
+                    slideOutVertically(animationSpec = tween(180)) { -it / 24 })
+        },
+        label = label
+    ) { state ->
+        content(state)
     }
 }
 
@@ -138,8 +182,8 @@ fun GlassCard(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && onClick != null) 0.985f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (pressed && onClick != null) 0.978f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
         label = "glassCardScale"
     )
 
@@ -172,56 +216,142 @@ fun GlassCard(
 @Composable
 fun FixedTopBar(
     language: AppLanguage,
+    isDarkTheme: Boolean,
+    isAiConnected: Boolean,
     onLanguageChange: (AppLanguage) -> Unit,
+    onThemeToggle: () -> Unit,
+    onAiClick: () -> Unit,
     onAboutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Keep Left=About, Center=FA/EN toggle, Right=Nine Tools fixed regardless of content RTL/LTR
+    val aiStatusColor by animateColorAsState(
+        targetValue = when {
+            isAiConnected && isDarkTheme -> NinePalette.EmeraldAccent
+            isAiConnected -> NinePalette.EmeraldLightMode
+            isDarkTheme -> NinePalette.RoseError
+            else -> NinePalette.RoseErrorLightMode
+        },
+        animationSpec = tween(260),
+        label = "topBarAiStatusColor"
+    )
+    val aiDescription = if (isAiConnected) {
+        tr(language, "هوش مصنوعی متصل است", "AI API Connected")
+    } else {
+        tr(language, "هوش مصنوعی متصل نیست — ورود کلید API", "AI API Disconnected — Configure Key")
+    }
+
+    // Keep Left=[About, Theme, AI], Center=[Fa | EN], Right=Nine Tools anchored across RTL/LTR
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Surface(
             modifier = modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
             border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Left: Circular About Button with vector icon
-                IconButton(
-                    onClick = onAboutClick,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
-                        .testTag("top_bar_about_button")
+                // Left cluster: Uniform circular About + Theme Moon/Sun + Red/Green AI buttons
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = tr(language, "درباره برنامه", "About Nine Tools"),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                    val aboutDesc = tr(language, "درباره برنامه", "About Nine Tools")
+                    Surface(
+                        onClick = onAboutClick,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .semantics { contentDescription = aboutDesc }
+                            .testTag("top_bar_about_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    val themeDesc = if (isDarkTheme) {
+                        tr(language, "تغییر به حالت روشن", "Switch to Light Mode")
+                    } else {
+                        tr(language, "تغییر به حالت تیره", "Switch to Dark Mode")
+                    }
+                    // Moon icon in Light Mode, Sun icon in Dark Mode
+                    Surface(
+                        onClick = onThemeToggle,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.38f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .semantics { contentDescription = themeDesc }
+                            .testTag("top_bar_theme_toggle")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AnimatedContent(
+                                targetState = isDarkTheme,
+                                transitionSpec = {
+                                    (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.72f)) togetherWith
+                                        (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.72f))
+                                },
+                                label = "themeIconAnim"
+                            ) { dark ->
+                                Icon(
+                                    imageVector = if (dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                    contentDescription = null,
+                                    tint = if (dark) NinePalette.AmberAccent else MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Round AI button matching About/Theme: Green when connected, Red when disconnected
+                    Surface(
+                        onClick = onAiClick,
+                        shape = CircleShape,
+                        color = aiStatusColor.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, aiStatusColor.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .semantics { contentDescription = aiDescription }
+                            .testTag("top_bar_ai_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "AI",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.sp,
+                                color = aiStatusColor
+                            )
+                        }
+                    }
                 }
 
-                // Center: Compact Language Toggle Pill
+                // Center: Compact Language Toggle Pill ("Fa" / "EN")
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.testTag("top_bar_language_toggle")
                 ) {
                     Row(
-                        modifier = Modifier.padding(3.dp),
+                        modifier = Modifier.padding(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         LanguagePillItem(
-                            label = "فارسی",
+                            label = "Fa",
                             selected = language == AppLanguage.FA,
                             onClick = { onLanguageChange(AppLanguage.FA) },
                             tag = "lang_fa_button"
@@ -235,29 +365,15 @@ fun FixedTopBar(
                     }
                 }
 
-                // Right: Nine Tools Brand Name (kept in Latin as instructed)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(NinePalette.CyanAccent, NinePalette.EmeraldAccent)
-                                )
-                            )
-                    )
-                    Text(
-                        text = "Nine Tools",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                // Right: Smaller Nine Tools brand label with no circle dot
+                Text(
+                    text = "Nine Tools",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }
@@ -272,10 +388,12 @@ private fun LanguagePillItem(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = tween(220),
         label = "langBg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(220),
         label = "langFg"
     )
     Box(
@@ -283,13 +401,14 @@ private fun LanguagePillItem(
             .clip(RoundedCornerShape(50))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            fontFamily = PlusJakartaFontFamily,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.Bold,
             color = fg
         )
@@ -313,7 +432,7 @@ fun NineToolsBottomBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
         tonalElevation = 6.dp
     ) {
@@ -329,11 +448,18 @@ fun NineToolsBottomBar(
                 val selected = selectedIndex == idx
                 val tint by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = tween(220),
                     label = "navTint"
                 )
                 val pillColor by animateColorAsState(
                     targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
+                    animationSpec = tween(220),
                     label = "navPill"
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.10f else 1f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                    label = "navScale"
                 )
 
                 Column(
@@ -352,7 +478,9 @@ fun NineToolsBottomBar(
                         imageVector = if (selected) activeIcon else inactiveIcon,
                         contentDescription = if (language == AppLanguage.FA) cat.titleFa else cat.titleEn,
                         tint = tint,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .size(22.dp)
+                            .scale(iconScale)
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -391,7 +519,7 @@ fun ToolPageHeader(
                     .size(44.dp)
                     .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
                     .testTag("back_button")
             ) {
                 Icon(
@@ -434,10 +562,11 @@ fun ToolCardButton(
     accent: Color = MaterialTheme.colorScheme.primary,
     badge: String? = null,
     testTag: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     GlassCard(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag(testTag),
         onClick = onClick
@@ -684,5 +813,54 @@ fun PrimaryStudioButton(
         Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text(text, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+fun QualityPresetSelector(
+    selected: com.nine.tools.core.common.QualityPreset,
+    onSelect: (com.nine.tools.core.common.QualityPreset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val lang = LocalAppLanguage.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = tr(lang, "پریست کیفیت خروجی", "Quality Preset"),
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            com.nine.tools.core.common.QualityPreset.entries.forEach { preset ->
+                androidx.compose.material3.FilterChip(
+                    selected = selected == preset,
+                    onClick = { onSelect(preset) },
+                    label = {
+                        Text(
+                            text = if (lang == AppLanguage.FA) {
+                                when (preset) {
+                                    com.nine.tools.core.common.QualityPreset.LOW -> "اقتصادی"
+                                    com.nine.tools.core.common.QualityPreset.MEDIUM -> "متعادل"
+                                    com.nine.tools.core.common.QualityPreset.HIGH -> "بالا"
+                                    com.nine.tools.core.common.QualityPreset.ORIGINAL -> "حداکثر"
+                                }
+                            } else {
+                                when (preset) {
+                                    com.nine.tools.core.common.QualityPreset.LOW -> "Eco"
+                                    com.nine.tools.core.common.QualityPreset.MEDIUM -> "Balanced"
+                                    com.nine.tools.core.common.QualityPreset.HIGH -> "High"
+                                    com.nine.tools.core.common.QualityPreset.ORIGINAL -> "Max"
+                                }
+                            },
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
     }
 }

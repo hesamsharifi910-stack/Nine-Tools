@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.core.media"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 33
@@ -24,5 +24,7 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.effect)
+    implementation(libs.androidx.media3.muxer)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }

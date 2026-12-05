@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -221,176 +223,73 @@ fun PdfEditorScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
-                    modifier = Modifier.fillMaxWidth().testTag("pdf_editor_pick_button")
-                ) {
-                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (docName.isBlank()) tr(lang, "انتخاب فایل PDF برای ویرایش", "Select PDF File to Edit")
-                        else "${tr(lang, "فایل:", "File:")} $docName (${pageOrder.size} ${tr(lang, "صفحه", "pages")})"
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            OutlinedButton(
+                onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                modifier = Modifier.fillMaxWidth().testTag("pdf_editor_pick_button")
+            ) {
+                Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = tr(
-                        lang,
-                        "توضیح فنی: ابزارها حاشیه‌نویسی واقعی (متن، هایلایت، خط، شکل، یادداشت، تصویر، امضا، واترمارک و چیدمان صفحه) روی PDF اعمال می‌کنند؛ ویرایش مستقیم متن خام داخلی هر فونت در PDFهای قفل‌شده ساختار محدودیت ذاتی فرمت دارد.",
-                        "Technical note: Edits apply real annotations, overlays, signatures, watermarks & page operations; raw embedded text stream mutation across arbitrary fonts is structurally limited by PDF."
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (docName.isBlank()) tr(lang, "انتخاب فایل PDF برای ویرایش", "Select PDF File to Edit")
+                    else "${tr(lang, "فایل:", "File:")} $docName (${pageOrder.size} ${tr(lang, "صفحه", "pages")})"
                 )
             }
-        }
 
-        if (sourceFile != null && currentOriginalPage != null) {
-            // Tool Mode Palette
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+            if (sourceFile != null && currentOriginalPage != null) {
+                // Compact Page Selector & Zoom Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { if (currentPosIndex > 0) currentPosIndex-- },
+                        enabled = currentPosIndex > 0,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(lang, "صفحه قبل", "Previous Page"))
+                    }
                     Text(
-                        text = tr(lang, "ابزارهای صفحه", "Page Tools"),
-                        style = MaterialTheme.typography.titleMedium
+                        text = "${tr(lang, "صفحه", "Page")} ${currentPosIndex + 1} / ${pageOrder.size}",
+                        style = MaterialTheme.typography.titleSmall
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    IconButton(
+                        onClick = { if (currentPosIndex < pageOrder.size - 1) currentPosIndex++ },
+                        enabled = currentPosIndex < pageOrder.size - 1,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        EditorToolMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = toolMode == mode,
-                                onClick = {
-                                    when (mode) {
-                                        EditorToolMode.IMAGE -> overlayImagePicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                        EditorToolMode.SIGNATURE -> showSignatureDialog = true
-                                        else -> toolMode = mode
-                                    }
-                                },
-                                label = { Text(tr(lang, mode.labelFa, mode.labelEn)) },
-                                leadingIcon = { Icon(mode.icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                modifier = Modifier.testTag("pdf_mode_${mode.name.lowercase()}")
-                            )
-                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = tr(lang, "صفحه بعد", "Next Page"))
                     }
-
-                    if (toolMode == EditorToolMode.SHAPE) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PdfShapeKind.entries.forEach { k ->
-                                FilterChip(
-                                    selected = selectedShapeKind == k,
-                                    onClick = { selectedShapeKind = k },
-                                    label = { Text(k.name) }
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                android.graphics.Color.rgb(14, 165, 233),
-                                android.graphics.Color.rgb(239, 68, 68),
-                                android.graphics.Color.rgb(16, 185, 129),
-                                android.graphics.Color.rgb(250, 204, 21),
-                                android.graphics.Color.BLACK
-                            ).forEach { col ->
-                                Surface(
-                                    onClick = { selectedColorInt = col },
-                                    shape = RoundedCornerShape(50),
-                                    color = Color(col),
-                                    border = BorderStroke(
-                                        width = if (selectedColorInt == col) 3.dp else 1.dp,
-                                        color = if (selectedColorInt == col) Color.White else Color.Gray
-                                    ),
-                                    modifier = Modifier.size(28.dp)
-                                ) {}
-                            }
-                        }
-                        TextButton(
-                            onClick = {
-                                val lastIdx = annotations.indexOfLast { it.pageIndex == currentOriginalPage }
-                                if (lastIdx >= 0) annotations.removeAt(lastIdx)
-                            }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "بازگردانی", "Undo"))
-                        }
-                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("${String.format("%.1f", zoomScale)}x", style = MaterialTheme.typography.labelMedium)
+                    Slider(
+                        value = zoomScale,
+                        onValueChange = { zoomScale = it },
+                        valueRange = 1f..2.6f,
+                        modifier = Modifier.weight(1f).padding(start = 6.dp)
+                    )
                 }
-            }
 
-            // Interactive Page Canvas + Preview
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    // Page Selector Bar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(
-                            onClick = { if (currentPosIndex > 0) currentPosIndex-- },
-                            enabled = currentPosIndex > 0
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr(lang, "صفحه قبل", "Previous Page"))
-                        }
-                        Text(
-                            text = "${tr(lang, "صفحه", "Page")} ${currentPosIndex + 1} / ${pageOrder.size}",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        IconButton(
-                            onClick = { if (currentPosIndex < pageOrder.size - 1) currentPosIndex++ },
-                            enabled = currentPosIndex < pageOrder.size - 1
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = tr(lang, "صفحه بعد", "Next Page"))
-                        }
-                    }
+                val bmp = previewBitmap
+                val aspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height else 0.707f
+                val rotDeg = pageRotations[currentOriginalPage] ?: 0
 
-                    // Zoom slider
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(tr(lang, "زوم:", "Zoom:"), style = MaterialTheme.typography.bodySmall)
-                        Slider(
-                            value = zoomScale,
-                            onValueChange = { zoomScale = it },
-                            valueRange = 1f..2.6f,
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                        )
-                        Text("${String.format("%.1f", zoomScale)}x", style = MaterialTheme.typography.labelMedium)
-                    }
-
-                    val bmp = previewBitmap
-                    val aspect = if (bmp != null && bmp.height > 0) bmp.width.toFloat() / bmp.height else 0.707f
-                    val rotDeg = pageRotations[currentOriginalPage] ?: 0
-
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(aspect.coerceIn(0.45f, 1.8f))
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                    ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .aspectRatio(aspect.coerceIn(0.45f, 1.8f))
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -583,70 +482,166 @@ fun PdfEditorScreen(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-                    // Page-level structural controls
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(onClick = {
-                            val prev = pageRotations[currentOriginalPage] ?: 0
-                            pageRotations[currentOriginalPage] = (prev + 90) % 360
-                        }) {
-                            Icon(Icons.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "چرخش ۹۰°", "Rotate 90°"))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (currentPosIndex > 0) {
-                                    val moved = pageOrder.removeAt(currentPosIndex)
-                                    pageOrder.add(currentPosIndex - 1, moved)
-                                    currentPosIndex--
-                                }
-                            },
-                            enabled = currentPosIndex > 0
-                        ) {
-                            Icon(Icons.Filled.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "جلوتر", "Move Earlier"))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (pageOrder.size > 1) {
-                                    pageOrder.removeAt(currentPosIndex)
-                                    if (currentPosIndex >= pageOrder.size) currentPosIndex = pageOrder.lastIndex
-                                }
-                            },
-                            enabled = pageOrder.size > 1
-                        ) {
-                            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "حذف صفحه", "Delete Page"))
-                        }
-                        OutlinedButton(onClick = {
-                            val src = sourceFile ?: return@OutlinedButton
-                            scope.launch {
-                                val opId = OperationManager.start("استخراج صفحه", "Extract Page")
-                                opState = OperationState.Processing(0.3f, tr(lang, "در حال استخراج صفحه...", "Extracting page..."))
-                                try {
-                                    val out = engine.splitPdf(src, listOf(currentOriginalPage), "${docName}_p${currentPosIndex + 1}")
-                                    opState = OperationState.Success(out, out.displayPath)
-                                } catch (t: Throwable) {
-                                    opState = OperationState.Error(t.toAppError())
-                                } finally {
-                                    OperationManager.finish(opId)
-                                }
-                            }
-                        }) {
-                            Text(tr(lang, "استخراج همین صفحه", "Extract This Page"))
-                        }
                     }
                 }
             }
+        }
+        if (sourceFile != null && currentOriginalPage != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (sourceFile != null && currentOriginalPage != null) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = tr(lang, "ابزارهای صفحه", "Page Tools"),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            EditorToolMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = toolMode == mode,
+                                    onClick = {
+                                        when (mode) {
+                                            EditorToolMode.IMAGE -> overlayImagePicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                            EditorToolMode.SIGNATURE -> showSignatureDialog = true
+                                            else -> toolMode = mode
+                                        }
+                                    },
+                                    label = { Text(tr(lang, mode.labelFa, mode.labelEn)) },
+                                    leadingIcon = { Icon(mode.icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("pdf_mode_${mode.name.lowercase()}")
+                                )
+                            }
+                        }
+
+                        if (toolMode == EditorToolMode.SHAPE) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PdfShapeKind.entries.forEach { k ->
+                                    FilterChip(
+                                        selected = selectedShapeKind == k,
+                                        onClick = { selectedShapeKind = k },
+                                        label = { Text(k.name) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    android.graphics.Color.rgb(14, 165, 233),
+                                    android.graphics.Color.rgb(239, 68, 68),
+                                    android.graphics.Color.rgb(16, 185, 129),
+                                    android.graphics.Color.rgb(250, 204, 21),
+                                    android.graphics.Color.BLACK
+                                ).forEach { col ->
+                                    Surface(
+                                        onClick = { selectedColorInt = col },
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(col),
+                                        border = BorderStroke(
+                                            width = if (selectedColorInt == col) 3.dp else 1.dp,
+                                            color = if (selectedColorInt == col) Color.White else Color.Gray
+                                        ),
+                                        modifier = Modifier.size(28.dp)
+                                    ) {}
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    val lastIdx = annotations.indexOfLast { it.pageIndex == currentOriginalPage }
+                                    if (lastIdx >= 0) annotations.removeAt(lastIdx)
+                                }
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr(lang, "بازگردانی", "Undo"))
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(tr(lang, "عملیات صفحه", "Page Actions"), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(onClick = {
+                                val prev = pageRotations[currentOriginalPage] ?: 0
+                                pageRotations[currentOriginalPage] = (prev + 90) % 360
+                            }) {
+                                Icon(Icons.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr(lang, "چرخش ۹۰°", "Rotate 90°"))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (currentPosIndex > 0) {
+                                        val moved = pageOrder.removeAt(currentPosIndex)
+                                        pageOrder.add(currentPosIndex - 1, moved)
+                                        currentPosIndex--
+                                    }
+                                },
+                                enabled = currentPosIndex > 0
+                            ) {
+                                Icon(Icons.Filled.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr(lang, "جلوتر", "Move Earlier"))
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (pageOrder.size > 1) {
+                                        pageOrder.removeAt(currentPosIndex)
+                                        if (currentPosIndex >= pageOrder.size) currentPosIndex = pageOrder.lastIndex
+                                    }
+                                },
+                                enabled = pageOrder.size > 1
+                            ) {
+                                Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr(lang, "حذف صفحه", "Delete Page"))
+                            }
+                            OutlinedButton(onClick = {
+                                val src = sourceFile ?: return@OutlinedButton
+                                scope.launch {
+                                    val opId = OperationManager.start("استخراج صفحه", "Extract Page")
+                                    opState = OperationState.Processing(0.3f, tr(lang, "در حال استخراج صفحه...", "Extracting page..."))
+                                    try {
+                                        val out = engine.splitPdf(src, listOf(currentOriginalPage), "${docName}_p${currentPosIndex + 1}")
+                                        opState = OperationState.Success(out, out.displayPath)
+                                    } catch (t: Throwable) {
+                                        opState = OperationState.Error(t.toAppError())
+                                    } finally {
+                                        OperationManager.finish(opId)
+                                    }
+                                }
+                            }) {
+                                Text(tr(lang, "استخراج همین صفحه", "Extract This Page"))
+                            }
+                        }
+                    }
+                }
 
             // Global watermark + page numbers + annotations list
             item {
@@ -745,6 +740,7 @@ fun PdfEditorScreen(
             }
         }
         item { Spacer(Modifier.height(14.dp)) }
+        }
     }
 
     // Text or Sticky Note prompt dialog

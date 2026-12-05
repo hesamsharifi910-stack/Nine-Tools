@@ -38,6 +38,7 @@ import com.nine.tools.core.media.AudioTagEditor
 import com.nine.tools.core.media.Media3Pipeline
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
+import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.ToolCardButton
 import com.nine.tools.core.ui.components.ToolPageHeader
 import com.nine.tools.core.ui.theme.NinePalette
@@ -84,46 +85,53 @@ fun MusicFeatureRoot(
         storage.shareUriIntent(out.uri.toString(), out.mimeType, out.fileName)?.let { runCatching { context.startActivity(it) } }
     }
 
-    if (activeTool == null) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    ToolPageHeader(
-                        title = tr(lang, "ابزارهای موسیقی", "Music Tools")
-                    )
+    NineAnimatedSwitch(
+        targetState = activeTool,
+        modifier = modifier.fillMaxSize(),
+        label = "musicToolSwitch"
+    ) { currentTool ->
+        if (currentTool == null) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        ToolPageHeader(
+                            title = tr(lang, "ابزارهای موسیقی", "Music Tools")
+                        )
+                    }
+                    items(MusicToolRoute.entries.size, key = { MusicToolRoute.entries[it].name }) { idx ->
+                        val tool = MusicToolRoute.entries[idx]
+                        ToolCardButton(
+                            title = tr(lang, tool.titleFa, tool.titleEn),
+                            icon = tool.icon,
+                            accent = if (tool.isAi) NinePalette.CyanAccent else NinePalette.EmeraldAccent,
+                            badge = if (tool.isAi) "AI" else null,
+                            testTag = "music_tool_${tool.name.lowercase()}",
+                            modifier = Modifier.animateItem(),
+                            onClick = { activeTool = tool }
+                        )
+                    }
+                    item { Spacer(Modifier.height(14.dp)) }
                 }
-                items(MusicToolRoute.entries.size) { idx ->
-                    val tool = MusicToolRoute.entries[idx]
-                    ToolCardButton(
-                        title = tr(lang, tool.titleFa, tool.titleEn),
-                        icon = tool.icon,
-                        accent = if (tool.isAi) NinePalette.CyanAccent else NinePalette.EmeraldAccent,
-                        badge = if (tool.isAi) "AI" else null,
-                        testTag = "music_tool_${tool.name.lowercase()}",
-                        onClick = { activeTool = tool }
-                    )
-                }
-                item { Spacer(Modifier.height(14.dp)) }
             }
-        }
-    } else {
-        Column(modifier = modifier.fillMaxSize()) {
-            ToolPageHeader(
-                title = tr(lang, activeTool!!.titleFa, activeTool!!.titleEn),
-                onBack = { activeTool = null }
-            )
-            when (activeTool!!) {
-                MusicToolRoute.CONVERT -> AudioConverterScreen(pcmEngine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                MusicToolRoute.METADATA -> AudioMetadataScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
-                MusicToolRoute.COVER -> AlbumArtChangerScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
-                MusicToolRoute.TRIM -> AudioTrimmerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
-                MusicToolRoute.MIXER -> AudioMixerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
-                MusicToolRoute.SPEED -> AudioSpeedScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)
-                MusicToolRoute.AI_TRANSCRIBE -> AiAudioToTextScreen(pcmEngine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ToolPageHeader(
+                    title = tr(lang, currentTool.titleFa, currentTool.titleEn),
+                    onBack = { activeTool = null }
+                )
+                when (currentTool) {
+                    MusicToolRoute.CONVERT -> AudioConverterScreen(pcmEngine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    MusicToolRoute.METADATA -> AudioMetadataScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.COVER -> AlbumArtChangerScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.TRIM -> AudioTrimmerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.MIXER -> AudioMixerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.SPEED -> AudioSpeedScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.AI_TRANSCRIBE -> AiAudioToTextScreen(pcmEngine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                }
             }
         }
     }

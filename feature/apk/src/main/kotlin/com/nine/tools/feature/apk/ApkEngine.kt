@@ -1,13 +1,17 @@
 package com.nine.tools.feature.apk
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import com.reandroid.apk.AndroidManifestBlockSplitSanitizer
+import com.reandroid.apk.ApkBundle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -72,6 +76,14 @@ data class InstalledAppEntry(
     val approxSizeBytes: Long,
     val icon: Drawable?
 )
+
+class UnmergeableBundleException(
+    message: String,
+    val reasonCode: String
+) : Exception(message)
+
+class UnknownSourcesPermissionRequiredException :
+    Exception("Install unknown apps permission is required to install packages.")
 
 class ApkEngine(private val context: Context) {
 
@@ -170,6 +182,202 @@ class ApkEngine(private val context: Context) {
             }
         }
         extracted
+    }
+
+    /**
+     * AntiSplit-style merger: extracts .apk splits from .apks / .xapk, merges resources/dex/native
+     * libs via ARSCLib ApkBundle + AndroidManifestBlockSplitSanitizer, then signs v1/v2/v3 with apksig.
+     * Throws UnmergeableBundleException when the bundle cannot be safely merged (e.g. OBB assets or incompatible splits).
+     */
+    suspend fun mergeBundleToStandaloneApk(
+        bundleFile: File,
+        isXapk: Boolean,
+        outApkFile: File,
+        onProgress: (Float) -> Unit
+    ): ArchiveBundleAnalysis = withContext(Dispatchers.IO) {
+        onProgress(0.05f)
+        val analysis = inspectArchiveBundle(bundleFile, isXapk)
+        if (analysis.obbEntries.isNotEmpty()) {
+            throw UnmergeableBundleException(
+                "Bundle contains OBB data files (${analysis.obbEntries.size}) which cannot be embedded into a single standalone APK.",
+                "CONTAINS_OBB"
+            )
+        }
+        val totalApks = analysis.baseApkEntries.size + analysis.splitApkEntries.size
+        if (totalApks == 0) {
+            throw UnmergeableBundleException("No APK entries found inside archive.", "NO_APKS")
+        }
+
+        val workDir = File(context.cacheDir, "nt_antisplit_${System.currentTimeMillis()}").apply { mkdirs() }
+        val splitDir = File(workDir, "splits").apply { mkdirs() }
+        val unsignedApk = File(workDir, "unsigned_merged.apk")
+        try {
+            onProgress(0.15f)
+            val extractedApks = extractApkSplitsToDir(bundleFile, splitDir)
+            if (extractedApks.isEmpty()) {
+                throw UnmergeableBundleException("Unable to extract any valid APK splits.", "EXTRACT_EMPTY")
+            }
+
+            onProgress(0.38f)
+            try {
+                ApkBundle().use { bundle ->
+                    bundle.loadApkDirectory(splitDir, false)
+                    if (bundle.countModules() == 0 || bundle.baseModule == null) {
+                        throw UnmergeableBundleException(
+                            "Bundle does not contain a mergeable base APK module.",
+                            "MISSING_BASE_MODULE"
+                        )
+                    }
+                    onProgress(0.55f)
+                    val merged = bundle.mergeModules()
+                    try {
+                        AndroidManifestBlockSplitSanitizer().sanitize(merged)
+                        merged.refreshManifest()
+                        merged.refreshTable()
+                        merged.setApkSignatureBlock(null)
+                        onProgress(0.75f)
+                        merged.writeApk(unsignedApk)
+                    } finally {
+                        merged.close()
+                    }
+                }
+            } catch (e: UnmergeableBundleException) {
+                throw e
+            } catch (t: Throwable) {
+                throw UnmergeableBundleException(
+                    t.localizedMessage ?: "Split resources/manifest could not be merged into a standalone APK.",
+                    "MERGE_FAILED"
+                )
+            }
+
+            onProgress(0.85f)
+            val (privateKey, cert) = ApkSignerCertHelper.loadOrCreateSigner(context.filesDir)
+            outApkFile.parentFile?.mkdirs()
+            if (outApkFile.exists()) outApkFile.delete()
+            ApkSignerCertHelper.signApk(unsignedApk, outApkFile, privateKey, cert)
+
+            onProgress(0.95f)
+            val verified = context.packageManager.getPackageArchiveInfo(
+                outApkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(0L)
+            )
+            if (verified == null) {
+                throw UnmergeableBundleException(
+                    "Merged APK failed Android package archive verification.",
+                    "VERIFY_FAILED"
+                )
+            }
+            onProgress(1f)
+            analysis
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    fun canRequestPackageInstalls(): Boolean {
+        return context.packageManager.canRequestPackageInstalls()
+    }
+
+    /**
+     * Stages and commits all APK entries in an .apks or .xapk archive using Android's native
+     * PackageInstaller multi-APK split session. The caller receives status broadcasts on [statusAction].
+     */
+    suspend fun installApkBundleSession(
+        bundleFile: File,
+        isXapk: Boolean,
+        statusAction: String,
+        onProgress: (Float) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
+        if (!canRequestPackageInstalls()) {
+            throw UnknownSourcesPermissionRequiredException()
+        }
+        val workDir = File(context.cacheDir, "nt_inst_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            onProgress(0.1f)
+            val apkFiles = extractApkSplitsToDir(bundleFile, workDir)
+            if (apkFiles.isEmpty()) {
+                throw IllegalArgumentException("No installable APK files found inside ${if (isXapk) "XAPK" else "APKS"} archive.")
+            }
+
+            // Order base.apk first for cleaner diagnostics
+            val orderedApks = apkFiles.sortedBy { f ->
+                if (f.name.equals("base.apk", ignoreCase = true) || !f.name.contains("config.", ignoreCase = true)) 0 else 1
+            }
+
+            val installer = context.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+            }
+            val sessionId = installer.createSession(params)
+            val totalBytes = orderedApks.sumOf { it.length() }.coerceAtLeast(1L)
+            var writtenTotal = 0L
+
+            installer.openSession(sessionId).use { session ->
+                try {
+                    orderedApks.forEachIndexed { idx, apk ->
+                        val stageName = "split_${idx}_${apk.name}"
+                        session.openWrite(stageName, 0, apk.length()).use { out ->
+                            FileInputStream(apk).use { input ->
+                                val buf = ByteArray(32 * 1024)
+                                var read: Int
+                                while (input.read(buf).also { read = it } > 0) {
+                                    out.write(buf, 0, read)
+                                    writtenTotal += read
+                                    onProgress((0.15f + 0.75f * (writtenTotal.toFloat() / totalBytes)).coerceIn(0.15f, 0.90f))
+                                }
+                            }
+                            session.fsync(out)
+                        }
+                    }
+
+                    val callbackIntent = Intent(statusAction).setPackage(context.packageName)
+                    val pending = PendingIntent.getBroadcast(
+                        context,
+                        sessionId,
+                        callbackIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    )
+                    onProgress(0.95f)
+                    session.commit(pending.intentSender)
+                } catch (t: Throwable) {
+                    runCatching { session.abandon() }
+                    throw t
+                }
+            }
+            onProgress(1f)
+            sessionId
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private fun extractApkSplitsToDir(archiveFile: File, destDir: File): List<File> {
+        destDir.mkdirs()
+        val canonicalRoot = destDir.canonicalPath
+        val apks = mutableListOf<File>()
+        val usedNames = mutableSetOf<String>()
+        ZipFile(archiveFile).use { zip ->
+            val entries = zip.entries()
+            var index = 0
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory || !entry.name.endsWith(".apk", ignoreCase = true)) continue
+                val leafName = entry.name.substringAfterLast('/').ifBlank { "split_$index.apk" }
+                val safeName = if (usedNames.add(leafName)) leafName else "${index}_$leafName"
+                val outFile = File(destDir, safeName)
+                if (!outFile.canonicalPath.startsWith(canonicalRoot + File.separator)) {
+                    throw SecurityException("Blocked unsafe ZIP path traversal: ${entry.name}")
+                }
+                zip.getInputStream(entry).use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output, 32 * 1024)
+                    }
+                }
+                apks.add(outFile)
+                index++
+            }
+        }
+        return apks
     }
 
     suspend fun inspectApkSecurity(apkFile: File): ApkSecurityReport = withContext(Dispatchers.IO) {

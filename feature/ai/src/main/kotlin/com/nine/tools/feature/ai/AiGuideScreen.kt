@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.nine.tools.core.ai.AiConnectionStatus
 import com.nine.tools.core.ai.AiServiceManager
+import com.nine.tools.core.ai.GeminiModelCatalogFilter
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.tr
 import com.nine.tools.core.ui.components.GlassCard
@@ -81,6 +83,12 @@ fun AiGuideScreen(
     var hasStoredKey by remember { mutableStateOf(aiServiceManager.keyStore.loadKey() != null) }
     var textModelMenuOpen by remember { mutableStateOf(false) }
     var imageModelMenuOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hasStoredKey) {
+        if (hasStoredKey && status.config.availableModels.isEmpty() && status.status != AiConnectionStatus.TESTING) {
+            aiServiceManager.testSavedKey()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         ToolPageHeader(
@@ -222,18 +230,24 @@ fun AiGuideScreen(
                             Text(tr(lang, "تنظیمات مدل‌های Gemini", "Gemini Model Selection"), style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(8.dp))
                             val available = status.config.availableModels
+                            val textChoices = remember(available) {
+                                GeminiModelCatalogFilter.textVisionCandidates(available).ifEmpty { available }
+                            }
+                            val imageChoices = remember(available) {
+                                GeminiModelCatalogFilter.imageEditCandidates(available).ifEmpty { available }
+                            }
                             Text(tr(lang, "مدل متن / بینایی / OCR / زیرنویس / صوت:", "Text / Vision / OCR / Audio Model:"), style = MaterialTheme.typography.bodySmall)
                             Spacer(Modifier.height(4.dp))
                             Box {
                                 OutlinedButton(
                                     onClick = { textModelMenuOpen = true },
-                                    enabled = available.isNotEmpty(),
+                                    enabled = textChoices.isNotEmpty(),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(status.config.textVisionModel, fontFamily = JetBrainsMonoFontFamily)
                                 }
                                 DropdownMenu(expanded = textModelMenuOpen, onDismissRequest = { textModelMenuOpen = false }) {
-                                    available.forEach { m ->
+                                    textChoices.forEach { m ->
                                         DropdownMenuItem(
                                             text = { Text(m, fontFamily = JetBrainsMonoFontFamily) },
                                             onClick = {
@@ -250,13 +264,13 @@ fun AiGuideScreen(
                             Box {
                                 OutlinedButton(
                                     onClick = { imageModelMenuOpen = true },
-                                    enabled = available.isNotEmpty(),
+                                    enabled = imageChoices.isNotEmpty(),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(status.config.imageEditModel, fontFamily = JetBrainsMonoFontFamily)
                                 }
                                 DropdownMenu(expanded = imageModelMenuOpen, onDismissRequest = { imageModelMenuOpen = false }) {
-                                    available.forEach { m ->
+                                    imageChoices.forEach { m ->
                                         DropdownMenuItem(
                                             text = { Text(m, fontFamily = JetBrainsMonoFontFamily) },
                                             onClick = {

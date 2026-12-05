@@ -47,6 +47,7 @@ import com.nine.tools.core.common.tr
 import com.nine.tools.core.database.HistoryRepository
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
+import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.ToolCardButton
 import com.nine.tools.core.ui.components.ToolPageHeader
 import com.nine.tools.core.ui.theme.NinePalette
@@ -101,83 +102,91 @@ fun ImagesFeatureRoot(
         }
     }
 
-    if (activeTool == null) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier
-                    .widthIn(max = 760.dp)
-                    .fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    ToolPageHeader(
-                        title = tr(lang, "ابزارهای عکس", "Photo Tools")
-                    )
+    NineAnimatedSwitch(
+        targetState = activeTool,
+        modifier = modifier.fillMaxSize(),
+        label = "imagesToolSwitch"
+    ) { currentTool ->
+        if (currentTool == null) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    modifier = Modifier
+                        .widthIn(max = 760.dp)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        ToolPageHeader(
+                            title = tr(lang, "ابزارهای عکس", "Photo Tools")
+                        )
+                    }
+                    item {
+                        Text(
+                            text = tr(lang, "پردازش تصویر", "Image Studio"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NinePalette.CyanAccent,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    val coreTools = ImageToolRoute.entries.filter { !it.isAi }
+                    items(coreTools.size, key = { coreTools[it].name }) { i ->
+                        val tool = coreTools[i]
+                        ToolCardButton(
+                            title = tr(lang, tool.titleFa, tool.titleEn),
+                            icon = tool.icon,
+                            accent = NinePalette.CyanAccent,
+                            testTag = "image_tool_${tool.name.lowercase()}",
+                            modifier = Modifier.animateItem(),
+                            onClick = { activeTool = tool }
+                        )
+                    }
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = tr(lang, "هوش مصنوعی (Gemini)", "AI Studio (Gemini)"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NinePalette.EmeraldAccent,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                    val aiTools = ImageToolRoute.entries.filter { it.isAi }
+                    items(aiTools.size, key = { aiTools[it].name }) { i ->
+                        val tool = aiTools[i]
+                        ToolCardButton(
+                            title = tr(lang, tool.titleFa, tool.titleEn),
+                            icon = tool.icon,
+                            accent = NinePalette.EmeraldAccent,
+                            badge = "AI",
+                            testTag = "image_tool_${tool.name.lowercase()}",
+                            modifier = Modifier.animateItem(),
+                            onClick = { activeTool = tool }
+                        )
+                    }
+                    item { Spacer(Modifier.height(14.dp)) }
                 }
-                item {
-                    Text(
-                        text = tr(lang, "پردازش تصویر", "Image Studio"),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NinePalette.CyanAccent,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-                val coreTools = ImageToolRoute.entries.filter { !it.isAi }
-                items(coreTools.size) { i ->
-                    val tool = coreTools[i]
-                    ToolCardButton(
-                        title = tr(lang, tool.titleFa, tool.titleEn),
-                        icon = tool.icon,
-                        accent = NinePalette.CyanAccent,
-                        testTag = "image_tool_${tool.name.lowercase()}",
-                        onClick = { activeTool = tool }
-                    )
-                }
-                item {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = tr(lang, "هوش مصنوعی (Gemini)", "AI Studio (Gemini)"),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NinePalette.EmeraldAccent,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-                val aiTools = ImageToolRoute.entries.filter { it.isAi }
-                items(aiTools.size) { i ->
-                    val tool = aiTools[i]
-                    ToolCardButton(
-                        title = tr(lang, tool.titleFa, tool.titleEn),
-                        icon = tool.icon,
-                        accent = NinePalette.EmeraldAccent,
-                        badge = "AI",
-                        testTag = "image_tool_${tool.name.lowercase()}",
-                        onClick = { activeTool = tool }
-                    )
-                }
-                item { Spacer(Modifier.height(14.dp)) }
             }
-        }
-    } else {
-        Column(modifier = modifier.fillMaxSize()) {
-            ToolPageHeader(
-                title = tr(lang, activeTool!!.titleFa, activeTool!!.titleEn),
-                onBack = { activeTool = null }
-            )
-            when (activeTool!!) {
-                ImageToolRoute.CONVERT -> ImageConverterScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.COMPRESS -> ImageCompressorScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.CROP -> ImageCropperScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.DIMENSIONS -> ImageDimensionChangerScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.COLLAGE -> CollageStudioScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.FILTERS -> FilterStudioScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.TEXT_ON_IMAGE -> TextOnImageScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                ImageToolRoute.METADATA -> ImageMetadataScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                ImageToolRoute.AI_EXPAND -> AiImageExpandScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
-                ImageToolRoute.AI_ENHANCE -> AiImageEnhanceScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
-                ImageToolRoute.AI_REMOVE -> AiObjectRemoverScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
-                ImageToolRoute.AI_PROMPT -> AiImageToPromptScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
-                ImageToolRoute.AI_OCR -> AiImageOcrScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ToolPageHeader(
+                    title = tr(lang, currentTool.titleFa, currentTool.titleEn),
+                    onBack = { activeTool = null }
+                )
+                when (currentTool) {
+                    ImageToolRoute.CONVERT -> ImageConverterScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.COMPRESS -> ImageCompressorScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.CROP -> ImageCropperScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.DIMENSIONS -> ImageDimensionChangerScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.COLLAGE -> CollageStudioScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.FILTERS -> FilterStudioScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.TEXT_ON_IMAGE -> TextOnImageScreen(engine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
+                    ImageToolRoute.METADATA -> ImageMetadataScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    ImageToolRoute.AI_EXPAND -> AiImageExpandScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                    ImageToolRoute.AI_ENHANCE -> AiImageEnhanceScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                    ImageToolRoute.AI_REMOVE -> AiObjectRemoverScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                    ImageToolRoute.AI_PROMPT -> AiImageToPromptScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                    ImageToolRoute.AI_OCR -> AiImageOcrScreen(engine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
+                }
             }
         }
     }

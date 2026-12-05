@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.feature.apk"
-    compileSdk = 37
+    compileSdk = 36
     defaultConfig { minSdk = 33 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -30,4 +30,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.reandroid.arsclib)
+    implementation(libs.android.apksig)
+    testImplementation(libs.junit)
 }

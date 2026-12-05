@@ -39,8 +39,7 @@ import kotlin.random.Random
 enum class ImageOutputFormat(val ext: String, val mime: String, val label: String) {
     JPEG("jpg", "image/jpeg", "JPG / JPEG"),
     PNG("png", "image/png", "PNG"),
-    WEBP("webp", "image/webp", "WEBP"),
-    AVIF("avif", "image/avif", "AVIF")
+    WEBP("webp", "image/webp", "WEBP")
 }
 
 enum class FilterPreset(val labelFa: String, val labelEn: String) {
@@ -140,11 +139,6 @@ data class ExifMetadataInfo(
 
 class ImageProcessingEngine(private val context: Context) {
 
-    fun isAvifEncodeSupported(): Boolean {
-        // Android Bitmap.CompressFormat does not expose native AVIF encoding universally across all API 33-36 OEMs.
-        return false
-    }
-
     suspend fun decodeSampledBitmap(uri: Uri, maxEdge: Int = 2048): Bitmap = withContext(Dispatchers.IO) {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use {
@@ -200,7 +194,6 @@ class ImageProcessingEngine(private val context: Context) {
             ImageOutputFormat.JPEG -> Bitmap.CompressFormat.JPEG
             ImageOutputFormat.PNG -> Bitmap.CompressFormat.PNG
             ImageOutputFormat.WEBP -> if (quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
-            ImageOutputFormat.AVIF -> throw UnsupportedOperationException("AVIF encoding is not supported by standard Android Bitmap encoder on this device; please choose WEBP, PNG, or JPG.")
         }
 
         val baos = ByteArrayOutputStream()

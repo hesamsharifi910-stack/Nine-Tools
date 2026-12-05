@@ -97,8 +97,22 @@ fun AudioConverterScreen(
     var fileSize by remember { mutableStateOf(0L) }
     var streamInfo by remember { mutableStateOf<AudioStreamInfo?>(null) }
     var targetFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
-    var bitrateKbps by remember { mutableFloatStateOf(192f) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
+    var bitrateKbps by remember {
+        mutableFloatStateOf(
+            when (defaultQuality) {
+                QualityPreset.LOW -> 96f
+                QualityPreset.MEDIUM -> 160f
+                QualityPreset.HIGH -> 256f
+                QualityPreset.ORIGINAL -> 320f
+            }
+        )
+    }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+
+    val supportedFormats = remember {
+        AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -145,26 +159,28 @@ fun AudioConverterScreen(
                 Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AudioOutputFormat.entries.forEach { fmt ->
-                        val supported = pcmEngine.hasHardwareOrPlatformEncoder(fmt.mimeType)
+                    supportedFormats.forEach { fmt ->
                         FilterChip(
                             selected = targetFormat == fmt,
                             onClick = { targetFormat = fmt },
-                            label = { Text(if (supported) fmt.label else "${fmt.label} (N/A)") }
+                            label = { Text(fmt.label) }
                         )
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = tr(
-                        lang,
-                        "توضیح: انکود مستقیم MP3 در Android MediaCodec به‌صورت استاندارد ارائه نمی‌شود؛ M4A/AAC، WAV، OGG/Opus و FLAC (در دستگاه‌های پشتیبان) با کیفیت کامل تولید می‌شوند.",
-                        "Note: Standard Android MediaCodec does not ship a built-in MP3 encoder; M4A/AAC, WAV, OGG/Opus, and device-supported FLAC encode natively."
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (targetFormat != AudioOutputFormat.WAV) {
+                if (targetFormat != AudioOutputFormat.WAV && targetFormat != AudioOutputFormat.FLAC) {
+                    Spacer(Modifier.height(10.dp))
+                    com.nine.tools.core.ui.components.QualityPresetSelector(
+                        selected = qualityPreset,
+                        onSelect = { preset ->
+                            qualityPreset = preset
+                            bitrateKbps = when (preset) {
+                                QualityPreset.LOW -> 96f
+                                QualityPreset.MEDIUM -> 160f
+                                QualityPreset.HIGH -> 256f
+                                QualityPreset.ORIGINAL -> 320f
+                            }
+                        }
+                    )
                     Spacer(Modifier.height(8.dp))
                     Text("Bitrate: ${bitrateKbps.roundToInt()} kbps", style = MaterialTheme.typography.bodySmall)
                     Slider(value = bitrateKbps, onValueChange = { bitrateKbps = it }, valueRange = 64f..320f)

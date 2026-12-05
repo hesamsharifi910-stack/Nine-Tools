@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +85,7 @@ import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.OutputResultCard
 import com.nine.tools.core.ui.components.PrimaryStudioButton
 import com.nine.tools.core.ui.components.ProcessingProgressCard
+import com.nine.tools.core.ui.components.QualityPresetSelector
 import com.nine.tools.core.ui.theme.NinePalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -109,6 +112,7 @@ fun CollageStudioScreen(
     var borderColor by remember { mutableIntStateOf(AndroidColor.WHITE) }
     var bgColor by remember { mutableIntStateOf(AndroidColor.parseColor("#0D1B2A")) }
     var overlayText by remember { mutableStateOf("") }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
@@ -153,12 +157,14 @@ fun CollageStudioScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             OutlinedButton(
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 modifier = Modifier.fillMaxWidth().testTag("pick_collage_images")
@@ -167,25 +173,30 @@ fun CollageStudioScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(tr(lang, "انتخاب ۲ تا ۸ تصویر برای کلاژ", "Select 2 to 8 Photos for Collage"))
             }
-        }
 
-        if (previewBmp != null) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        bitmap = previewBmp!!.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                    )
-                }
+            if (previewBmp != null) {
+                Image(
+                    bitmap = previewBmp!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .heightIn(max = 250.dp)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black.copy(alpha = 0.2f))
+                )
             }
         }
+        if (previewBmp != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        }
 
-        if (slots.isNotEmpty()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (slots.isNotEmpty()) {
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(tr(lang, "قالب چیدمان", "Layout Template"), style = MaterialTheme.typography.titleMedium)
@@ -325,6 +336,12 @@ fun CollageStudioScreen(
             }
 
             item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                }
+            }
+
+            item {
                 PrimaryStudioButton(
                     text = tr(lang, "ساخت و ذخیره کلاژ با کیفیت بالا", "Export High-Res Collage"),
                     icon = Icons.Filled.Save,
@@ -348,10 +365,10 @@ fun CollageStudioScreen(
                                 cornerRadiusPx = cornerRadius * 2.5f,
                                 overlayText = overlayText
                             )
-                            val bytes = engine.encodeBitmapToBytes(hiRes, ImageOutputFormat.JPEG, defaultQuality.jpegQuality)
+                            val bytes = engine.encodeBitmapToBytes(hiRes, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
                             hiRes.recycle()
                             val saved = storage.saveBytesToNineTools(
-                                bytes, StorageCategory.PICTURES, "collage",
+                                bytes, StorageCategory.IMAGES, "collage",
                                 "collage_${slots.size}", "jpg", "image/jpeg"
                             )
                             historyRepository.recordSuccess(
@@ -377,6 +394,7 @@ fun CollageStudioScreen(
                 OperationState.Idle -> Unit
             }
         }
+        }
     }
 }
 
@@ -398,6 +416,7 @@ fun FilterStudioScreen(
     var showOriginalCompare by remember { mutableStateOf(false) }
 
     var adj by remember { mutableStateOf(FilterAdjustments()) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     val undoStack = remember { mutableStateListOf<FilterAdjustments>() }
     val redoStack = remember { mutableStateListOf<FilterAdjustments>() }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
@@ -435,12 +454,13 @@ fun FilterStudioScreen(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -473,130 +493,142 @@ fun FilterStudioScreen(
                     enabled = adj != FilterAdjustments()
                 ) { Icon(Icons.Filled.Refresh, contentDescription = tr(lang, "بازنشانی", "Reset")) }
             }
-        }
 
-        if (basePreview != null) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    val bmpToShow = if (showOriginalCompare) basePreview else (filteredPreview ?: basePreview)
-                    if (bmpToShow != null) {
-                        Image(
-                            bitmap = bmpToShow.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(250.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black.copy(alpha = 0.3f))
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = if (showOriginalCompare) tr(lang, "نمایش: تصویر اصلی (قبل)", "Showing: Original (Before)")
-                            else tr(lang, "نمایش: فیلترشده (بعد)", "Showing: Filtered (After)"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NinePalette.CyanAccent
-                        )
-                        OutlinedButton(onClick = { showOriginalCompare = !showOriginalCompare }) {
-                            Icon(Icons.Filled.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr(lang, "مقایسه قبل/بعد", "Before / After"))
-                        }
-                    }
+            if (basePreview != null) {
+                val bmpToShow = if (showOriginalCompare) basePreview else (filteredPreview ?: basePreview)
+                if (bmpToShow != null) {
+                    Image(
+                        bitmap = bmpToShow.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(235.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                    )
                 }
-            }
-
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(tr(lang, "فیلترهای آماده", "Filter Presets"), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPreset.entries.forEach { preset ->
-                            FilterChip(
-                                selected = adj.preset == preset,
-                                onClick = { pushChange(adj.copy(preset = preset)) },
-                                label = { Text(tr(lang, preset.labelFa, preset.labelEn)) }
-                            )
-                        }
-                    }
-                    if (adj.preset != FilterPreset.NONE) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(tr(lang, "شدت فیلتر: ${(adj.presetIntensity * 100).roundToInt()}٪", "Preset Intensity: ${(adj.presetIntensity * 100).roundToInt()}%"), style = MaterialTheme.typography.bodySmall)
-                        Slider(value = adj.presetIntensity, onValueChange = { adj = adj.copy(presetIntensity = it) }, valueRange = 0f..1f)
-                    }
-                }
-            }
-
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(tr(lang, "تنظیمات دقیق دستی (۱۲ پارامتر)", "Manual Adjustments (12 Controls)"), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    FilterSliderRow(tr(lang, "روشنایی (Brightness)", "Brightness"), adj.brightness, -100f..100f) { pushChange(adj.copy(brightness = it)) }
-                    FilterSliderRow(tr(lang, "کنتراست (Contrast)", "Contrast"), adj.contrast, -100f..100f) { pushChange(adj.copy(contrast = it)) }
-                    FilterSliderRow(tr(lang, "اشباع رنگ (Saturation)", "Saturation"), adj.saturation, -100f..100f) { pushChange(adj.copy(saturation = it)) }
-                    FilterSliderRow(tr(lang, "نوردهی (Exposure)", "Exposure"), adj.exposure, -100f..100f) { pushChange(adj.copy(exposure = it)) }
-                    FilterSliderRow(tr(lang, "دمای رنگ (Temperature)", "Temperature"), adj.temperature, -100f..100f) { pushChange(adj.copy(temperature = it)) }
-                    FilterSliderRow(tr(lang, "ته‌رنگ (Tint)", "Tint"), adj.tint, -100f..100f) { pushChange(adj.copy(tint = it)) }
-                    FilterSliderRow(tr(lang, "هایلایت‌ها (Highlights)", "Highlights"), adj.highlights, -100f..100f) { pushChange(adj.copy(highlights = it)) }
-                    FilterSliderRow(tr(lang, "سایه‌ها (Shadows)", "Shadows"), adj.shadows, -100f..100f) { pushChange(adj.copy(shadows = it)) }
-                    FilterSliderRow(tr(lang, "وضوح (Sharpness)", "Sharpness"), adj.sharpness, 0f..100f) { pushChange(adj.copy(sharpness = it)) }
-                    FilterSliderRow(tr(lang, "تاری (Blur)", "Blur"), adj.blur, 0f..25f) { pushChange(adj.copy(blur = it)) }
-                    FilterSliderRow(tr(lang, "وینیِت (Vignette)", "Vignette"), adj.vignette, 0f..100f) { pushChange(adj.copy(vignette = it)) }
-                    FilterSliderRow(tr(lang, "نویز فیلم (Grain)", "Grain"), adj.grain, 0f..100f) { pushChange(adj.copy(grain = it)) }
-                }
-            }
-
-            item {
-                PrimaryStudioButton(
-                    text = tr(lang, "اعمال با کیفیت کامل و ذخیره", "Render Full-Res & Save"),
-                    icon = Icons.Filled.Save,
-                    enabled = opState !is OperationState.Processing,
-                    testTag = "save_filtered_image_button"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val uri = selectedUri ?: return@PrimaryStudioButton
-                    scope.launch {
-                        val opId = OperationManager.start("فیلتر عکس", "Applying Filters")
-                        opState = OperationState.Processing(0.4f, "در حال اعمال فیلترها...", "Applying filters...")
-                        try {
-                            val full = engine.decodeSampledBitmap(uri, maxEdge = 3072)
-                            val result = engine.applyFilters(full, adj)
-                            full.recycle()
-                            val bytes = engine.encodeBitmapToBytes(result, ImageOutputFormat.JPEG, defaultQuality.jpegQuality)
-                            result.recycle()
-                            val saved = storage.saveBytesToNineTools(
-                                bytes, StorageCategory.PICTURES, "filters",
-                                "${fileName.substringBeforeLast('.')}_filter", "jpg", "image/jpeg"
-                            )
-                            historyRepository.recordSuccess(
-                                ToolCategory.IMAGES.id, "فیلتر و افکت", "Filter Studio",
-                                fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes
-                            )
-                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "تصویر فیلترشده ذخیره شد", "Filtered photo saved")
-                        } catch (t: Throwable) {
-                            opState = OperationState.Error(t.toAppError())
-                        } finally {
-                            OperationManager.finish(opId)
-                        }
+                    Text(
+                        text = if (showOriginalCompare) tr(lang, "نمایش: تصویر اصلی (قبل)", "Showing: Original (Before)")
+                        else tr(lang, "نمایش: فیلترشده (بعد)", "Showing: Filtered (After)"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NinePalette.CyanAccent
+                    )
+                    OutlinedButton(onClick = { showOriginalCompare = !showOriginalCompare }) {
+                        Icon(Icons.Filled.Compare, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr(lang, "مقایسه قبل/بعد", "Before / After"))
                     }
                 }
             }
         }
+        if (basePreview != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        }
 
-        item {
-            when (val st = opState) {
-                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
-                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
-                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
-                OperationState.Idle -> Unit
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (basePreview != null) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(tr(lang, "فیلترهای آماده", "Filter Presets"), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = adj.preset == preset,
+                                    onClick = { pushChange(adj.copy(preset = preset)) },
+                                    label = { Text(tr(lang, preset.labelFa, preset.labelEn)) }
+                                )
+                            }
+                        }
+                        if (adj.preset != FilterPreset.NONE) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(tr(lang, "شدت فیلتر: ${(adj.presetIntensity * 100).roundToInt()}٪", "Preset Intensity: ${(adj.presetIntensity * 100).roundToInt()}%"), style = MaterialTheme.typography.bodySmall)
+                            Slider(value = adj.presetIntensity, onValueChange = { adj = adj.copy(presetIntensity = it) }, valueRange = 0f..1f)
+                        }
+                    }
+                }
+
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(tr(lang, "تنظیمات دقیق دستی (۱۲ پارامتر)", "Manual Adjustments (12 Controls)"), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(8.dp))
+                        FilterSliderRow(tr(lang, "روشنایی (Brightness)", "Brightness"), adj.brightness, -100f..100f) { pushChange(adj.copy(brightness = it)) }
+                        FilterSliderRow(tr(lang, "کنتراست (Contrast)", "Contrast"), adj.contrast, -100f..100f) { pushChange(adj.copy(contrast = it)) }
+                        FilterSliderRow(tr(lang, "اشباع رنگ (Saturation)", "Saturation"), adj.saturation, -100f..100f) { pushChange(adj.copy(saturation = it)) }
+                        FilterSliderRow(tr(lang, "نوردهی (Exposure)", "Exposure"), adj.exposure, -100f..100f) { pushChange(adj.copy(exposure = it)) }
+                        FilterSliderRow(tr(lang, "دمای رنگ (Temperature)", "Temperature"), adj.temperature, -100f..100f) { pushChange(adj.copy(temperature = it)) }
+                        FilterSliderRow(tr(lang, "ته‌رنگ (Tint)", "Tint"), adj.tint, -100f..100f) { pushChange(adj.copy(tint = it)) }
+                        FilterSliderRow(tr(lang, "هایلایت‌ها (Highlights)", "Highlights"), adj.highlights, -100f..100f) { pushChange(adj.copy(highlights = it)) }
+                        FilterSliderRow(tr(lang, "سایه‌ها (Shadows)", "Shadows"), adj.shadows, -100f..100f) { pushChange(adj.copy(shadows = it)) }
+                        FilterSliderRow(tr(lang, "وضوح (Sharpness)", "Sharpness"), adj.sharpness, 0f..100f) { pushChange(adj.copy(sharpness = it)) }
+                        FilterSliderRow(tr(lang, "تاری (Blur)", "Blur"), adj.blur, 0f..25f) { pushChange(adj.copy(blur = it)) }
+                        FilterSliderRow(tr(lang, "وینیِت (Vignette)", "Vignette"), adj.vignette, 0f..100f) { pushChange(adj.copy(vignette = it)) }
+                        FilterSliderRow(tr(lang, "نویز فیلم (Grain)", "Grain"), adj.grain, 0f..100f) { pushChange(adj.copy(grain = it)) }
+                    }
+                }
+
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                    }
+                }
+
+                item {
+                    PrimaryStudioButton(
+                        text = tr(lang, "اعمال با کیفیت کامل و ذخیره", "Render Full-Res & Save"),
+                        icon = Icons.Filled.Save,
+                        enabled = opState !is OperationState.Processing,
+                        testTag = "save_filtered_image_button"
+                    ) {
+                        val uri = selectedUri ?: return@PrimaryStudioButton
+                        scope.launch {
+                            val opId = OperationManager.start("فیلتر عکس", "Applying Filters")
+                            opState = OperationState.Processing(0.4f, "در حال اعمال فیلترها...", "Applying filters...")
+                            try {
+                                val full = engine.decodeSampledBitmap(uri, maxEdge = 3072)
+                                val result = engine.applyFilters(full, adj)
+                                full.recycle()
+                                val bytes = engine.encodeBitmapToBytes(result, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
+                                result.recycle()
+                                val saved = storage.saveBytesToNineTools(
+                                    bytes, StorageCategory.IMAGES, "filters",
+                                    "${fileName.substringBeforeLast('.')}_filter", "jpg", "image/jpeg"
+                                )
+                                historyRepository.recordSuccess(
+                                    ToolCategory.IMAGES.id, "فیلتر و افکت", "Filter Studio",
+                                    fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes
+                                )
+                                opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "تصویر فیلترشده ذخیره شد", "Filtered photo saved")
+                            } catch (t: Throwable) {
+                                opState = OperationState.Error(t.toAppError())
+                            } finally {
+                                OperationManager.finish(opId)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                when (val st = opState) {
+                    is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
+                    is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
+                    is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
+                    OperationState.Idle -> Unit
+                }
             }
         }
     }
@@ -640,6 +672,7 @@ fun TextOnImageScreen(
         )
     }
     var selectedLayerId by remember { mutableStateOf(1L) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -663,12 +696,14 @@ fun TextOnImageScreen(
     val activeIdx = layers.indexOfFirst { it.id == selectedLayerId }.coerceAtLeast(0)
     val activeLayer = layers.getOrNull(activeIdx)
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             OutlinedButton(
                 onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 modifier = Modifier.fillMaxWidth().testTag("pick_image_text")
@@ -677,41 +712,45 @@ fun TextOnImageScreen(
                 Spacer(Modifier.width(8.dp))
                 Text(tr(lang, "انتخاب عکس", "Pick Photo"))
             }
-        }
 
-        if (previewBmp != null) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = tr(lang, "برای جابه‌جایی لایه فعال، روی عکس بکشید", "Drag on image to move active text layer"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    val bmp = previewBmp!!
-                    val imgAspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 1.8f)
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(imgAspect)
-                            .clip(RoundedCornerShape(14.dp))
-                            .pointerInput(activeIdx) {
-                                detectDragGestures { change, drag ->
-                                    change.consume()
-                                    val cur = layers.getOrNull(activeIdx) ?: return@detectDragGestures
-                                    layers[activeIdx] = cur.copy(
-                                        xRatio = (cur.xRatio + drag.x / size.width).coerceIn(0.05f, 0.95f),
-                                        yRatio = (cur.yRatio + drag.y / size.height).coerceIn(0.05f, 0.95f)
-                                    )
-                                }
+            if (previewBmp != null) {
+                val bmp = previewBmp!!
+                val imgAspect = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.6f, 1.9f)
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier
+                        .heightIn(max = 250.dp)
+                        .aspectRatio(imgAspect)
+                        .clip(RoundedCornerShape(14.dp))
+                        .pointerInput(activeIdx) {
+                            detectDragGestures { change, drag ->
+                                change.consume()
+                                val cur = layers.getOrNull(activeIdx) ?: return@detectDragGestures
+                                layers[activeIdx] = cur.copy(
+                                    xRatio = (cur.xRatio + drag.x / size.width).coerceIn(0.05f, 0.95f),
+                                    yRatio = (cur.yRatio + drag.y / size.height).coerceIn(0.05f, 0.95f)
+                                )
                             }
-                    )
-                }
+                        }
+                )
+                Text(
+                    text = tr(lang, "برای جابه‌جایی لایه فعال، روی عکس بکشید", "Drag on image to move active text layer"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
+        if (previewBmp != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
 
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -843,6 +882,12 @@ fun TextOnImageScreen(
         }
 
         item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+            }
+        }
+
+        item {
             PrimaryStudioButton(
                 text = tr(lang, "رندر نهایی و ذخیره عکس", "Render & Save Image"),
                 icon = Icons.Filled.Save,
@@ -857,10 +902,10 @@ fun TextOnImageScreen(
                         val full = engine.decodeSampledBitmap(uri, maxEdge = 3072)
                         val rendered = engine.renderTextLayers(full, layers.toList())
                         full.recycle()
-                        val bytes = engine.encodeBitmapToBytes(rendered, ImageOutputFormat.JPEG, defaultQuality.jpegQuality)
+                        val bytes = engine.encodeBitmapToBytes(rendered, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
                         rendered.recycle()
                         val saved = storage.saveBytesToNineTools(
-                            bytes, StorageCategory.PICTURES, "text",
+                            bytes, StorageCategory.IMAGES, "text",
                             "${fileName.substringBeforeLast('.')}_text", "jpg", "image/jpeg"
                         )
                         historyRepository.recordSuccess(
@@ -884,6 +929,7 @@ fun TextOnImageScreen(
                 is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
                 OperationState.Idle -> Unit
             }
+        }
         }
     }
 }

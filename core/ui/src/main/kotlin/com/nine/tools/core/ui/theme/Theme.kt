@@ -1,6 +1,9 @@
 package com.nine.tools.core.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -8,6 +11,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
@@ -20,18 +24,23 @@ import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.ui.R
 
-// Only regular font files are bundled. Declaring one real face lets Compose synthesize
-// medium/bold weights instead of mapping several weights to identical regular files.
 val VazirmatnFontFamily = FontFamily(
-    Font(R.font.vazirmatn, FontWeight.Normal)
+    Font(R.font.vazirmatn, FontWeight.Normal),
+    Font(R.font.vazirmatn, FontWeight.Medium),
+    Font(R.font.vazirmatn, FontWeight.SemiBold),
+    Font(R.font.vazirmatn, FontWeight.Bold)
 )
 
 val PlusJakartaFontFamily = FontFamily(
-    Font(R.font.plus_jakarta_sans, FontWeight.Normal)
+    Font(R.font.plus_jakarta_sans, FontWeight.Normal),
+    Font(R.font.plus_jakarta_sans, FontWeight.Medium),
+    Font(R.font.plus_jakarta_sans, FontWeight.SemiBold),
+    Font(R.font.plus_jakarta_sans, FontWeight.Bold)
 )
 
 val JetBrainsMonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal)
+    Font(R.font.jetbrains_mono, FontWeight.Normal),
+    Font(R.font.jetbrains_mono, FontWeight.Medium)
 )
 
 object NinePalette {
@@ -42,15 +51,20 @@ object NinePalette {
     val DarkSurfaceElevated = Color(0xE615243A)
     val GlassBorderDark = Color(0x389AD9FF)
 
-    val LightBase = Color(0xFFEEF4F9)
-    val LightSurface = Color(0xD9FFFFFF)
-    val LightSurfaceElevated = Color(0xF2F7FBFF)
-    val GlassBorderLight = Color(0x4D0D5C75)
+    // Soft cool slate gray Light Mode palette (no harsh pure-white glare)
+    val LightBlueBlob = Color(0xFF9DB8D9)
+    val LightGreenBlob = Color(0xFF8EC6B3)
+    val LightBase = Color(0xFFDCE3EC)
+    val LightSurface = Color(0xFFE6ECF3)
+    val LightSurfaceElevated = Color(0xFFEDF2F8)
+    val GlassBorderLight = Color(0x4764748B)
 
     val CyanAccent = Color(0xFF22D3EE)
     val EmeraldAccent = Color(0xFF10B981)
+    val EmeraldLightMode = Color(0xFF059669)
     val AmberAccent = Color(0xFFF59E0B)
     val RoseError = Color(0xFFF43F5E)
+    val RoseErrorLightMode = Color(0xFFE11D48)
 }
 
 private val NineDarkColors = darkColorScheme(
@@ -76,25 +90,25 @@ private val NineDarkColors = darkColorScheme(
 )
 
 private val NineLightColors = lightColorScheme(
-    primary = Color(0xFF0D9488),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFCCFBF1),
-    onPrimaryContainer = Color(0xFF064E3B),
-    secondary = Color(0xFF0284C7),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFE0F2FE),
-    onSecondaryContainer = Color(0xFF0C4A6E),
-    tertiary = Color(0xFF059669),
-    onTertiary = Color(0xFFFFFFFF),
+    primary = Color(0xFF0F766E),
+    onPrimary = Color(0xFFF8FAFC),
+    primaryContainer = Color(0xFFC2E3DF),
+    onPrimaryContainer = Color(0xFF063C38),
+    secondary = Color(0xFF0369A1),
+    onSecondary = Color(0xFFF8FAFC),
+    secondaryContainer = Color(0xFFC9DFEE),
+    onSecondaryContainer = Color(0xFF082F49),
+    tertiary = Color(0xFF047857),
+    onTertiary = Color(0xFFF8FAFC),
     background = NinePalette.LightBase,
     onBackground = Color(0xFF0F172A),
     surface = NinePalette.LightSurface,
     onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xCCE2ECF5),
-    onSurfaceVariant = Color(0xFF475569),
+    surfaceVariant = Color(0xFFCFD9E5),
+    onSurfaceVariant = Color(0xFF334155),
     outline = NinePalette.GlassBorderLight,
-    error = Color(0xFFE11D48),
-    onError = Color(0xFFFFFFFF)
+    error = Color(0xFFBE123C),
+    onError = Color(0xFFF8FAFC)
 )
 
 private val NineShapes = Shapes(
@@ -167,12 +181,44 @@ fun buildNineTypography(language: AppLanguage): Typography {
 }
 
 @Composable
+private fun animateNineColor(target: Color, label: String): Color {
+    val state by animateColorAsState(targetValue = target, animationSpec = tween(300), label = label)
+    return state
+}
+
+@Composable
+private fun rememberAnimatedColorScheme(target: ColorScheme): ColorScheme {
+    return target.copy(
+        primary = animateNineColor(target.primary, "primary"),
+        onPrimary = animateNineColor(target.onPrimary, "onPrimary"),
+        primaryContainer = animateNineColor(target.primaryContainer, "primaryContainer"),
+        onPrimaryContainer = animateNineColor(target.onPrimaryContainer, "onPrimaryContainer"),
+        secondary = animateNineColor(target.secondary, "secondary"),
+        onSecondary = animateNineColor(target.onSecondary, "onSecondary"),
+        secondaryContainer = animateNineColor(target.secondaryContainer, "secondaryContainer"),
+        onSecondaryContainer = animateNineColor(target.onSecondaryContainer, "onSecondaryContainer"),
+        tertiary = animateNineColor(target.tertiary, "tertiary"),
+        onTertiary = animateNineColor(target.onTertiary, "onTertiary"),
+        background = animateNineColor(target.background, "background"),
+        onBackground = animateNineColor(target.onBackground, "onBackground"),
+        surface = animateNineColor(target.surface, "surface"),
+        onSurface = animateNineColor(target.onSurface, "onSurface"),
+        surfaceVariant = animateNineColor(target.surfaceVariant, "surfaceVariant"),
+        onSurfaceVariant = animateNineColor(target.onSurfaceVariant, "onSurfaceVariant"),
+        outline = animateNineColor(target.outline, "outline"),
+        error = animateNineColor(target.error, "error"),
+        onError = animateNineColor(target.onError, "onError")
+    )
+}
+
+@Composable
 fun NineToolsTheme(
     language: AppLanguage,
     darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colors = if (darkTheme) NineDarkColors else NineLightColors
+    val targetColors = if (darkTheme) NineDarkColors else NineLightColors
+    val animatedColors = rememberAnimatedColorScheme(targetColors)
     val typography = buildNineTypography(language)
 
     CompositionLocalProvider(
@@ -180,7 +226,7 @@ fun NineToolsTheme(
         LocalLayoutDirection provides language.layoutDirection
     ) {
         MaterialTheme(
-            colorScheme = colors,
+            colorScheme = animatedColors,
             typography = typography,
             shapes = NineShapes,
             content = content

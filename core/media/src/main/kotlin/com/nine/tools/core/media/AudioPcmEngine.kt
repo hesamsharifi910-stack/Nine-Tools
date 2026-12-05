@@ -340,39 +340,59 @@ class AudioPcmEngine(private val context: Context) {
         }
 
         val effectiveRate = if (outputFormat == AudioOutputFormat.OGG) 48000 else sampleRate
-        val muxerFormat = when (outputFormat) {
-            AudioOutputFormat.M4A, AudioOutputFormat.AAC -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            AudioOutputFormat.OGG -> MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
-            AudioOutputFormat.FLAC -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
-            AudioOutputFormat.WAV -> MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        val effectiveChannels = channels.coerceIn(1, 2)
+        val safeBitrate = when (outputFormat) {
+            AudioOutputFormat.OGG -> bitrateBps.coerceIn(32_000, 256_000)
+            else -> bitrateBps.coerceIn(48_000, 320_000)
         }
 
         if (!hasHardwareOrPlatformEncoder(mime)) {
             throw IllegalStateException("Encoder for ${outputFormat.label} is not available on this device.")
         }
 
-        val mediaFormat = MediaFormat.createAudioFormat(mime, effectiveRate, channels).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+        val mediaFormat = MediaFormat.createAudioFormat(mime, effectiveRate, effectiveChannels).apply {
+            if (outputFormat == AudioOutputFormat.FLAC) {
+                setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
+            } else {
+                setInteger(MediaFormat.KEY_BIT_RATE, safeBitrate)
+            }
             if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             }
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32 * 1024)
         }
 
+        val useRawStream = outputFormat == AudioOutputFormat.AAC || outputFormat == AudioOutputFormat.FLAC
+        val muxerFormat = if (outputFormat == AudioOutputFormat.OGG) {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+        } else {
+            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+        }
+
         val encoder = MediaCodec.createEncoderByType(mime)
         var muxer: MediaMuxer? = null
         var muxerStarted = false
         var trackIndex = -1
+        var rawStream: BufferedOutputStream? = null
+        var flacHeaderWritten = false
+        var aacProfile = 2
+        var aacRate = effectiveRate
+        var aacChannels = effectiveChannels
 
         try {
             encoder.configure(mediaFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             encoder.start()
-            muxer = MediaMuxer(outFile.absolutePath, muxerFormat)
+            if (useRawStream) {
+                rawStream = BufferedOutputStream(FileOutputStream(outFile), 64 * 1024)
+            } else {
+                muxer = MediaMuxer(outFile.absolutePath, muxerFormat)
+            }
 
             val totalBytes = pcmFile.length().coerceAtLeast(1L)
             var bytesReadTotal = 0L
             var ptsUs = 0L
-            val chunk = ByteArray(4096)
+            val frameBytes = 2 * effectiveChannels
+            val chunk = ByteArray(4096 - (4096 % frameBytes))
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
@@ -383,20 +403,27 @@ class AudioPcmEngine(private val context: Context) {
                         val inIdx = encoder.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
                             val buf = encoder.getInputBuffer(inIdx)!!
-                            val maxRead = minOf(chunk.size, buf.remaining())
-                            val n = fis.read(chunk, 0, maxRead)
+                            val rawMax = minOf(chunk.size, buf.remaining())
+                            val alignedMax = (rawMax / frameBytes) * frameBytes
+                            val n = if (alignedMax > 0) fis.read(chunk, 0, alignedMax) else -1
                             if (n < 0) {
                                 encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                buf.clear()
-                                buf.put(chunk, 0, n)
-                                val samples = n / (2 * channels)
-                                val frameUs = (samples * 1_000_000L) / effectiveRate
-                                encoder.queueInputBuffer(inIdx, 0, n, ptsUs, 0)
-                                ptsUs += frameUs
-                                bytesReadTotal += n
-                                onProgress((bytesReadTotal.toFloat() / totalBytes).coerceIn(0f, 0.99f))
+                                val alignedRead = (n / frameBytes) * frameBytes
+                                if (alignedRead > 0) {
+                                    buf.clear()
+                                    buf.put(chunk, 0, alignedRead)
+                                    val samples = alignedRead / frameBytes
+                                    val frameUs = (samples * 1_000_000L) / effectiveRate
+                                    encoder.queueInputBuffer(inIdx, 0, alignedRead, ptsUs, 0)
+                                    ptsUs += frameUs
+                                    bytesReadTotal += alignedRead
+                                    onProgress((bytesReadTotal.toFloat() / totalBytes).coerceIn(0f, 0.99f))
+                                } else {
+                                    encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                    inputDone = true
+                                }
                             }
                         }
                     }
@@ -404,18 +431,70 @@ class AudioPcmEngine(private val context: Context) {
                     val outIdx = encoder.dequeueOutputBuffer(info, 10_000)
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            trackIndex = muxer.addTrack(encoder.outputFormat)
-                            muxer.start()
-                            muxerStarted = true
+                            val outFmt = encoder.outputFormat
+                            if (useRawStream) {
+                                if (outputFormat == AudioOutputFormat.AAC && outFmt.containsKey("csd-0")) {
+                                    val csd = outFmt.getByteBuffer("csd-0")?.duplicate()
+                                    if (csd != null && csd.remaining() >= 2) {
+                                        val b0 = csd.get().toInt() and 0xFF
+                                        val b1 = csd.get().toInt() and 0xFF
+                                        val parsedProfile = (b0 ushr 3) and 0x1F
+                                        val parsedFreqIdx = ((b0 and 0x07) shl 1) or ((b1 ushr 7) and 0x01)
+                                        val parsedChan = (b1 ushr 3) and 0x0F
+                                        if (parsedProfile in 1..4) aacProfile = parsedProfile
+                                        if (parsedFreqIdx in ADTS_SAMPLE_RATES.indices) aacRate = ADTS_SAMPLE_RATES[parsedFreqIdx]
+                                        if (parsedChan in 1..7) aacChannels = parsedChan
+                                    }
+                                } else if (outputFormat == AudioOutputFormat.FLAC && !flacHeaderWritten && outFmt.containsKey("csd-0")) {
+                                    val csd = outFmt.getByteBuffer("csd-0")?.duplicate()
+                                    if (csd != null && csd.remaining() > 0) {
+                                        val csdBytes = ByteArray(csd.remaining())
+                                        csd.get(csdBytes)
+                                        writeFlacStreamHeaderIfNeeded(rawStream!!, csdBytes)
+                                        flacHeaderWritten = true
+                                    }
+                                }
+                            } else {
+                                trackIndex = muxer!!.addTrack(outFmt)
+                                muxer.start()
+                                muxerStarted = true
+                            }
                         }
                         outIdx >= 0 -> {
                             val outBuf = encoder.getOutputBuffer(outIdx)
-                            if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
-                                info.size > 0 && outBuf != null && muxerStarted
-                            ) {
+                            val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (outBuf != null && info.size > 0) {
                                 outBuf.position(info.offset)
                                 outBuf.limit(info.offset + info.size)
-                                muxer.writeSampleData(trackIndex, outBuf, info)
+                                if (useRawStream) {
+                                    val frame = ByteArray(info.size)
+                                    outBuf.get(frame)
+                                    if (isConfig) {
+                                        if (outputFormat == AudioOutputFormat.FLAC && !flacHeaderWritten) {
+                                            writeFlacStreamHeaderIfNeeded(rawStream!!, frame)
+                                            flacHeaderWritten = true
+                                        }
+                                    } else {
+                                        when (outputFormat) {
+                                            AudioOutputFormat.AAC -> {
+                                                val adts = buildAdtsHeader(
+                                                    aacPayloadLen = frame.size,
+                                                    sampleRate = aacRate,
+                                                    channels = aacChannels,
+                                                    profile = aacProfile
+                                                )
+                                                rawStream!!.write(adts)
+                                                rawStream.write(frame)
+                                            }
+                                            AudioOutputFormat.FLAC -> {
+                                                rawStream!!.write(frame)
+                                            }
+                                            else -> Unit
+                                        }
+                                    }
+                                } else if (!isConfig && muxerStarted) {
+                                    muxer!!.writeSampleData(trackIndex, outBuf, info)
+                                }
                             }
                             encoder.releaseOutputBuffer(outIdx, false)
                             if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -425,10 +504,53 @@ class AudioPcmEngine(private val context: Context) {
                     }
                 }
             }
+            rawStream?.flush()
             onProgress(1f)
         } finally {
+            runCatching { rawStream?.close() }
             runCatching { encoder.stop(); encoder.release() }
             runCatching { if (muxerStarted) muxer?.stop(); muxer?.release() }
+        }
+    }
+
+    private fun writeFlacStreamHeaderIfNeeded(out: BufferedOutputStream, csd: ByteArray) {
+        val hasMagic = csd.size >= 4 &&
+            csd[0] == 'f'.code.toByte() &&
+            csd[1] == 'L'.code.toByte() &&
+            csd[2] == 'a'.code.toByte() &&
+            csd[3] == 'C'.code.toByte()
+        if (!hasMagic) {
+            out.write(byteArrayOf('f'.code.toByte(), 'L'.code.toByte(), 'a'.code.toByte(), 'C'.code.toByte()))
+        }
+        out.write(csd)
+    }
+
+    companion object {
+        internal val ADTS_SAMPLE_RATES = intArrayOf(
+            96000, 88200, 64000, 48000, 44100, 32000,
+            24000, 22050, 16000, 12000, 11025, 8000, 7350
+        )
+
+        internal fun buildAdtsHeader(
+            aacPayloadLen: Int,
+            sampleRate: Int,
+            channels: Int,
+            profile: Int = 2
+        ): ByteArray {
+            val packetLen = aacPayloadLen + 7
+            val freqIdx = ADTS_SAMPLE_RATES.indexOf(sampleRate).let { if (it >= 0) it else 4 }
+            val chanCfg = channels.coerceIn(1, 7)
+            val adtsProfile = (profile - 1).coerceIn(0, 3)
+
+            return byteArrayOf(
+                0xFF.toByte(),
+                0xF1.toByte(),
+                ((adtsProfile shl 6) or (freqIdx shl 2) or (chanCfg ushr 2)).toByte(),
+                (((chanCfg and 0x03) shl 6) or (packetLen ushr 11)).toByte(),
+                ((packetLen ushr 3) and 0xFF).toByte(),
+                (((packetLen and 0x07) shl 5) or 0x1F).toByte(),
+                0xFC.toByte()
+            )
         }
     }
 

@@ -77,6 +77,7 @@ import com.nine.tools.core.storage.SavedOutput
 import com.nine.tools.core.storage.toAppError
 import com.nine.tools.core.ui.components.ErrorBannerCard
 import com.nine.tools.core.ui.components.GlassCard
+import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.OutputResultCard
 import com.nine.tools.core.ui.components.PrimaryStudioButton
 import com.nine.tools.core.ui.components.ProcessingProgressCard
@@ -130,49 +131,56 @@ fun PdfFeatureRoot(
         storage.shareUriIntent(out.uri.toString(), out.mimeType, out.fileName)?.let { runCatching { context.startActivity(it) } }
     }
 
-    if (activeTool == null) {
-        BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    ToolPageHeader(
-                        title = tr(lang, "ابزارهای PDF", "PDF Tools")
-                    )
+    NineAnimatedSwitch(
+        targetState = activeTool,
+        modifier = modifier.fillMaxSize(),
+        label = "pdfToolSwitch"
+    ) { currentTool ->
+        if (currentTool == null) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                LazyColumn(
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        ToolPageHeader(
+                            title = tr(lang, "ابزارهای PDF", "PDF Tools")
+                        )
+                    }
+                    items(PdfToolRoute.entries.size, key = { PdfToolRoute.entries[it].name }) { idx ->
+                        val tool = PdfToolRoute.entries[idx]
+                        ToolCardButton(
+                            title = tr(lang, tool.titleFa, tool.titleEn),
+                            icon = tool.icon,
+                            accent = PdfRoseAccent,
+                            badge = tool.badgeEn,
+                            testTag = "pdf_tool_${tool.name.lowercase()}",
+                            modifier = Modifier.animateItem(),
+                            onClick = { activeTool = tool }
+                        )
+                    }
+                    item { Spacer(Modifier.height(14.dp)) }
                 }
-                items(PdfToolRoute.entries.size) { idx ->
-                    val tool = PdfToolRoute.entries[idx]
-                    ToolCardButton(
-                        title = tr(lang, tool.titleFa, tool.titleEn),
-                        icon = tool.icon,
-                        accent = PdfRoseAccent,
-                        badge = tool.badgeEn,
-                        testTag = "pdf_tool_${tool.name.lowercase()}",
-                        onClick = { activeTool = tool }
-                    )
-                }
-                item { Spacer(Modifier.height(14.dp)) }
             }
-        }
-    } else {
-        Column(modifier = modifier.fillMaxSize()) {
-            ToolPageHeader(
-                title = tr(lang, activeTool!!.titleFa, activeTool!!.titleEn),
-                onBack = { activeTool = null }
-            )
-            when (activeTool!!) {
-                PdfToolRoute.EDITOR -> PdfEditorScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.PDF_TO_WORD -> PdfToWordScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.IMAGES_TO_PDF -> ImagesToPdfScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.PDF_TO_TXT -> PdfToTxtScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.MERGE -> PdfMergeScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.SPLIT -> PdfSplitScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.COMPRESS -> PdfCompressScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.LOCK_UNLOCK -> PdfLockUnlockScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.EXTRACT_IMAGES -> PdfExtractImagesScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                PdfToolRoute.METADATA -> PdfMetadataScreen(engine, storage, historyRepository, openSaved, shareSaved)
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ToolPageHeader(
+                    title = tr(lang, currentTool.titleFa, currentTool.titleEn),
+                    onBack = { activeTool = null }
+                )
+                when (currentTool) {
+                    PdfToolRoute.EDITOR -> PdfEditorScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.PDF_TO_WORD -> PdfToWordScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.IMAGES_TO_PDF -> ImagesToPdfScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.PDF_TO_TXT -> PdfToTxtScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.MERGE -> PdfMergeScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.SPLIT -> PdfSplitScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.COMPRESS -> PdfCompressScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.LOCK_UNLOCK -> PdfLockUnlockScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.EXTRACT_IMAGES -> PdfExtractImagesScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                    PdfToolRoute.METADATA -> PdfMetadataScreen(engine, storage, historyRepository, openSaved, shareSaved)
+                }
             }
         }
     }

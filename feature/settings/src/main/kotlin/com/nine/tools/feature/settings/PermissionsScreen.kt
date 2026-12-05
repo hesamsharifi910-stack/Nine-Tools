@@ -1,7 +1,12 @@
 package com.nine.tools.feature.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,13 +25,20 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,6 +46,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.tr
 import com.nine.tools.core.ui.components.GlassCard
@@ -49,7 +64,10 @@ private data class PermissionEntryInfo(
     val statusFa: String,
     val statusEn: String,
     val granted: Boolean,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val actionLabelFa: String? = null,
+    val actionLabelEn: String? = null,
+    val onRequest: (() -> Unit)? = null
 )
 
 @Composable
@@ -60,10 +78,33 @@ fun PermissionsScreen(
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkNotificationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     fun checkInternetDeclared(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.INTERNET) == PackageManager.PERMISSION_GRANTED
 
-    val internetGranted = remember { checkInternetDeclared() }
+    var notifGranted by remember { mutableStateOf(checkNotificationPermission()) }
+    var internetGranted by remember { mutableStateOf(checkInternetDeclared()) }
+    var deniedNotice by remember { mutableStateOf(false) }
+
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        notifGranted = ok
+        if (!ok) deniedNotice = true
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifGranted = checkNotificationPermission()
+                internetGranted = checkInternetDeclared()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val entries = listOf(
         PermissionEntryInfo(
@@ -115,6 +156,19 @@ fun PermissionsScreen(
             statusEn = if (internetGranted) "Granted (Install-time)" else "Unavailable",
             granted = internetGranted,
             icon = Icons.Filled.Public
+        ),
+        PermissionEntryInfo(
+            titleFa = "اعلان‌ها (Notifications)",
+            titleEn = "Notifications (POST_NOTIFICATIONS)",
+            reasonFa = "برای نمایش وضعیت پردازش‌های طولانی ویدئو، صوت یا PDF هنگام اجرا.",
+            reasonEn = "Optional alerts when long video, audio, or PDF exports complete.",
+            statusFa = if (notifGranted) "تأیید شده" else "در انتظار درخواست (اختیاری)",
+            statusEn = if (notifGranted) "Granted" else "Not granted yet (Optional)",
+            granted = notifGranted,
+            icon = Icons.Filled.Notifications,
+            actionLabelFa = "درخواست مجوز اعلان",
+            actionLabelEn = "Request Notification Permission",
+            onRequest = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
         )
     )
 
@@ -168,6 +222,39 @@ fun PermissionsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (!item.granted && item.onRequest != null) {
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = item.onRequest,
+                                modifier = Modifier.testTag("request_notification_permission_button")
+                            ) {
+                                Text(tr(lang, item.actionLabelFa ?: "درخواست", item.actionLabelEn ?: "Request"))
+                            }
+                        }
+                    }
+                }
+
+                if (deniedNotice) {
+                    item {
+                        GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent) {
+                            Text(
+                                text = tr(
+                                    lang,
+                                    "دسترسی اعلان رد شد؛ برنامه بدون هیچ مشکلی کار می‌کند و در صورت نیاز از تنظیمات سیستم می‌توانید آن را فعال کنید.",
+                                    "Notification permission was denied. All tools remain usable; you can enable it anytime in Android Settings."
+                                ),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedButton(onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            }) {
+                                Text(tr(lang, "باز کردن تنظیمات برنامه", "Open App Settings"))
+                            }
+                        }
                     }
                 }
 

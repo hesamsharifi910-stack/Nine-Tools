@@ -63,6 +63,181 @@ interface InpaintingProvider {
     ): Result<AiGeneratedImageResult>
 }
 
+enum class ImagePromptPreset(val labelFa: String, val labelEn: String, val focusSpec: String) {
+    PHOTOGRAPHY(
+        "عکاسی واقعی",
+        "Photography",
+        "camera body/lens feel, focal length, aperture depth-of-field, natural lighting direction, shadow contrast, color grading, film/sensor texture"
+    ),
+    DIGITAL_ART(
+        "هنر دیجیتال",
+        "Digital Art",
+        "illustration medium, brushstroke/linework, atmospheric lighting, palette harmony, stylization, focal composition"
+    ),
+    PRODUCT(
+        "تجاری / محصول",
+        "Product / Studio",
+        "subject materials, surface reflections, studio key/fill/rim lighting setup, backdrop, crisp commercial framing"
+    ),
+    ARCHITECTURE(
+        "معماری / سه‌بعدی",
+        "Architecture / 3D",
+        "architectural form, geometry, materials (concrete/glass/wood), perspective lines, ambient daylight/interior illumination, render finish"
+    ),
+    UI_GRAPHIC(
+        "گرافیک / پوستر",
+        "Graphic / Poster",
+        "layout hierarchy, typography mood, vector/editorial aesthetic, flat vs textured finish, high-contrast color palette"
+    ),
+    MINIMAL_CLEAN(
+        "مینیمال و دقیق",
+        "Minimal Clean",
+        "core subject, key action/pose, setting, lighting mood, color palette"
+    )
+}
+
+object AiPromptTemplates {
+    fun imageExpandPrompt(
+        stylePreset: String,
+        directions: String,
+        aspectHint: String?,
+        customPrompt: String
+    ): String = buildString {
+        append("Role: Precision image outpainting editor. ")
+        append("Task: Seamlessly extend the original photo into all solid bright-magenta (#FF00FF) border regions ($directions")
+        if (!aspectHint.isNullOrBlank()) append(", target framing $aspectHint")
+        append("). ")
+        append("Rules: Preserve every pixel of the original inner photograph untouched; continue natural geometry, horizon, shadows, lighting, grain, and textures across the boundary with zero visible seam or magenta tint. ")
+        append("Direction style: $stylePreset. ")
+        if (customPrompt.isNotBlank()) append("User detail: ${customPrompt.trim()}.")
+    }
+
+    fun imageEnhancePrompt(intensityPct: Int, strictPreserve: Boolean): String = buildString {
+        append("Role: Photo restoration and super-resolution specialist. ")
+        append("Task: Upscale clarity, recover crisp micro-textures, remove compression artifacts/noise/motion blur, and balance natural micro-contrast. ")
+        append("Intensity: $intensityPct%. ")
+        if (strictPreserve) {
+            append("Rules: Strictly preserve exact subject identities, facial geometry, text, colors, lighting, and framing; do not add, remove, or alter any object.")
+        } else {
+            append("Rules: Preserve overall scene composition and subjects faithfully while naturally refining lighting clarity and detail.")
+        }
+    }
+
+    fun objectRemoverPrompt(): String =
+        "Role: Seamless image inpainting editor. Input 1 is the source photo. Input 2 is a binary mask where pure white marks the region to remove and black marks pixels to preserve. Remove every object covered by the white mask and reconstruct the occluded background with matching perspective, lighting, shadows, and surface texture. Keep all black-masked areas completely unchanged."
+
+    fun imageToPromptInstruction(
+        preset: ImagePromptPreset,
+        detailed: Boolean,
+        outputLanguage: AppLanguage
+    ): String {
+        val targetLang = if (outputLanguage == AppLanguage.FA) "Persian (فارسی)" else "English"
+        return if (detailed) {
+            """Role: Senior visual prompt engineer.
+Output language: $targetLang.
+Target profile: ${preset.labelEn} (${preset.focusSpec}).
+Task: Inspect the image and return a structured, ready-to-use generation prompt.
+Rules: Output ONLY the sections below with zero conversational intro, filler, or disclaimers. Never guess real people's names.
+Format:
+Subject: ...
+Composition & Framing: ...
+Lighting & Color: ...
+Materials & Style: ...
+Combined Prompt: <one cohesive high-impact prompt paragraph ready to paste into an image generator>"""
+        } else {
+            """Role: Senior visual prompt engineer.
+Output language: $targetLang.
+Target profile: ${preset.labelEn} (${preset.focusSpec}).
+Task: Write ONE concise, high-signal generation prompt describing this image.
+Rules: Output ONLY the prompt paragraph—no headings, no bullet list, no intro/outro text. Never guess personal identities."""
+        }
+    }
+
+    fun imageOcrInstruction(): String =
+        "Role: Precision multilingual OCR engine. Extract all visible text faithfully (Persian, Arabic, English, or any script), preserving original line breaks, paragraph structure, and reading order. Output the exact extracted text ONLY—do not add markdown fences, summaries, or conversational text."
+
+    fun videoSubtitleInstruction(targetSubLang: String): String =
+        """Role: Professional subtitle transcriber & timer.
+Task: Transcribe the attached audio clip (≤60s) and output valid SubRip (.srt) subtitles in $targetSubLang.
+Rules: Output ONLY raw SRT cues (sequential index, `HH:MM:SS,mmm --> HH:MM:SS,mmm`, concise 1–2 line subtitle text, blank line between cues). Never wrap in markdown code fences or add commentary."""
+
+    fun audioToTextInstruction(speechMode: Boolean, songTitleHint: String): String = if (speechMode) {
+        "Role: Accurate audio transcriber. Transcribe all spoken words in the attached audio in their original spoken language, formatted into clean paragraphs. Output ONLY the transcript with no conversational filler. If the audio is a copyrighted commercial song rather than speech/dictation, provide a concise theme and musical mood summary instead of full copyrighted lyrics."
+    } else {
+        "Role: Music & audio analyst. Provide a concise, structured summary (Genre/Mood, Instruments/Vocals, Main Theme) for this audio${if (songTitleHint.isNotBlank()) " (Title hint: ${songTitleHint.trim()})" else ""}. Do not reproduce copyrighted lyrics and omit conversational filler."
+    }
+
+    fun pdfOcrInstruction(): String =
+        "Role: Document OCR specialist. Transcribe all text from this PDF page accurately, preserving reading order and paragraph breaks. Format any detected table using pipe `|` columns. Output extracted content ONLY with no commentary."
+}
+
+object GeminiModelCatalogFilter {
+    private val excludedTokens = listOf(
+        "embedding",
+        "aqa",
+        "-tts",
+        "native-audio",
+        "live",
+        "robotics",
+        "imagen",
+        "veo",
+        "computer-use",
+        "customtools"
+    )
+
+    fun filterGenerateContentModels(rawModels: List<String>): List<String> =
+        rawModels
+            .map { it.removePrefix("models/").trim() }
+            .filter { name ->
+                name.isNotBlank() && excludedTokens.none { token -> name.contains(token, ignoreCase = true) }
+            }
+            .distinct()
+
+    fun textVisionCandidates(models: List<String>): List<String> =
+        models.filter { !it.contains("image", ignoreCase = true) }
+
+    fun imageEditCandidates(models: List<String>): List<String> =
+        models.filter { it.contains("image", ignoreCase = true) }
+
+    fun pickBestTextModel(models: List<String>, current: String): String {
+        val textModels = textVisionCandidates(models)
+        if (current in textModels) return current
+        val preferredOrder = listOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+            "gemini-flash-latest"
+        )
+        for (pref in preferredOrder) {
+            textModels.firstOrNull { it.equals(pref, ignoreCase = true) }?.let { return it }
+        }
+        return textModels.firstOrNull {
+            it.contains("flash", ignoreCase = true) && !it.contains("lite", ignoreCase = true)
+        }
+            ?: textModels.firstOrNull { it.contains("flash", ignoreCase = true) }
+            ?: textModels.firstOrNull()
+            ?: models.firstOrNull()
+            ?: current
+    }
+
+    fun pickBestImageModel(models: List<String>, current: String): String {
+        val imageModels = imageEditCandidates(models)
+        if (current in imageModels) return current
+        val preferredOrder = listOf(
+            "gemini-2.5-flash-image",
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.0-flash-exp-image-generation",
+            "gemini-2.0-flash-preview-image-generation",
+            "gemini-3.1-flash-image-preview",
+            "gemini-3-pro-image-preview"
+        )
+        for (pref in preferredOrder) {
+            imageModels.firstOrNull { it.equals(pref, ignoreCase = true) }?.let { return it }
+        }
+        return imageModels.firstOrNull() ?: current
+    }
+}
+
 class AiServiceManager(
     private val context: Context,
     val keyStore: SecureApiKeyStore
@@ -70,9 +245,9 @@ class AiServiceManager(
     private val _status = MutableStateFlow(
         if (keyStore.loadKey() != null) {
             AiStatusSnapshot(
-                status = AiConnectionStatus.CONNECTED,
-                statusMessageFa = "کلید API ذخیره شده است (آماده آزمایش)",
-                statusMessageEn = "API key saved (ready to test)"
+                status = AiConnectionStatus.NOT_CONFIGURED,
+                statusMessageFa = "کلید API ذخیره شده (در حال بررسی اتصال)",
+                statusMessageEn = "API key saved (verifying connection...)"
             )
         } else {
             AiStatusSnapshot()
@@ -170,68 +345,20 @@ class AiServiceManager(
         )
 
         try {
-            val url = URL("${_status.value.config.baseUrl}/models")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("x-goog-api-key", apiKey)
-                setRequestProperty("Accept", "application/json")
-            }
-            val code = conn.responseCode
-            val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-            conn.disconnect()
-
-            if (code !in 200..299) {
-                val errMsg = parseApiErrorMessage(code, body)
-                _status.value = _status.value.copy(
-                    status = AiConnectionStatus.ERROR,
-                    statusMessageFa = errMsg.first,
-                    statusMessageEn = errMsg.second
-                )
-                return@withContext Result.failure(GeminiHttpException(code, errMsg.second))
-            }
-
-            val json = JSONObject(body)
-            val modelsArr = json.optJSONArray("models") ?: JSONArray()
-            val names = mutableListOf<String>()
-            for (i in 0 until modelsArr.length()) {
-                val m = modelsArr.optJSONObject(i) ?: continue
-                val fullName = m.optString("name").removePrefix("models/")
-                val methods = m.optJSONArray("supportedGenerationMethods")
-                var supportsGenerate = false
-                if (methods != null) {
-                    for (j in 0 until methods.length()) {
-                        if (methods.optString(j) == "generateContent") {
-                            supportsGenerate = true
-                            break
-                        }
-                    }
-                }
-                if (fullName.isNotBlank() && supportsGenerate) {
-                    names.add(fullName)
-                }
-            }
-
+            val names = fetchGenerateContentModels(apiKey)
             val currentConfig = _status.value.config
-            val bestText = if (names.contains(currentConfig.textVisionModel)) {
-                currentConfig.textVisionModel
-            } else {
-                names.firstOrNull { it.contains("flash", ignoreCase = true) && !it.contains("image") }
-                    ?: names.firstOrNull()
-                    ?: currentConfig.textVisionModel
-            }
-            val bestImage = if (names.contains(currentConfig.imageEditModel)) {
-                currentConfig.imageEditModel
-            } else {
-                names.firstOrNull { it.contains("image", ignoreCase = true) }
-                    ?: currentConfig.imageEditModel
-            }
+            val bestText = GeminiModelCatalogFilter.pickBestTextModel(names, currentConfig.textVisionModel)
+            val bestImage = GeminiModelCatalogFilter.pickBestImageModel(names, currentConfig.imageEditModel)
+
+            modelPrefs.edit()
+                .putString("text_model", bestText)
+                .putString("image_model", bestImage)
+                .apply()
 
             _status.value = AiStatusSnapshot(
                 status = AiConnectionStatus.CONNECTED,
-                statusMessageFa = "متصل شد (${names.size} مدل در دسترس)",
-                statusMessageEn = "Connected (${names.size} models available)",
+                statusMessageFa = "متصل شد (${names.size} مدل آماده)",
+                statusMessageEn = "Connected (${names.size} models ready)",
                 config = currentConfig.copy(
                     textVisionModel = bestText,
                     imageEditModel = bestImage,
@@ -250,15 +377,87 @@ class AiServiceManager(
         }
     }
 
+    private fun fetchGenerateContentModels(apiKey: String): List<String> {
+        val url = URL("${_status.value.config.baseUrl}/models")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("x-goog-api-key", apiKey)
+            setRequestProperty("Accept", "application/json")
+        }
+        val code = conn.responseCode
+        val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+        conn.disconnect()
+
+        if (code !in 200..299) {
+            val (_, msgEn) = parseApiErrorMessage(code, body)
+            throw GeminiHttpException(code, msgEn)
+        }
+
+        val json = JSONObject(body)
+        val modelsArr = json.optJSONArray("models") ?: JSONArray()
+        val rawNames = mutableListOf<String>()
+        for (i in 0 until modelsArr.length()) {
+            val m = modelsArr.optJSONObject(i) ?: continue
+            val fullName = m.optString("name").removePrefix("models/")
+            val methods = m.optJSONArray("supportedGenerationMethods")
+            var supportsGenerate = false
+            if (methods != null) {
+                for (j in 0 until methods.length()) {
+                    if (methods.optString(j) == "generateContent") {
+                        supportsGenerate = true
+                        break
+                    }
+                }
+            }
+            if (fullName.isNotBlank() && supportsGenerate) {
+                rawNames.add(fullName)
+            }
+        }
+        return GeminiModelCatalogFilter.filterGenerateContentModels(rawNames)
+    }
+
+    private fun ensureModelsLoadedSync(apiKey: String) {
+        if (_status.value.config.availableModels.isNotEmpty()) return
+        runCatching {
+            val names = fetchGenerateContentModels(apiKey)
+            if (names.isNotEmpty()) {
+                val cur = _status.value.config
+                val bestText = GeminiModelCatalogFilter.pickBestTextModel(names, cur.textVisionModel)
+                val bestImage = GeminiModelCatalogFilter.pickBestImageModel(names, cur.imageEditModel)
+                modelPrefs.edit()
+                    .putString("text_model", bestText)
+                    .putString("image_model", bestImage)
+                    .apply()
+                _status.value = AiStatusSnapshot(
+                    status = AiConnectionStatus.CONNECTED,
+                    statusMessageFa = "متصل شد (${names.size} مدل آماده)",
+                    statusMessageEn = "Connected (${names.size} models ready)",
+                    config = cur.copy(
+                        textVisionModel = bestText,
+                        imageEditModel = bestImage,
+                        availableModels = names
+                    )
+                )
+            }
+        }
+    }
+
     suspend fun generateText(
         prompt: String,
         inlineParts: List<Pair<String, ByteArray>> = emptyList(),
         modelOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = keyStore.loadKey()
-            ?: return@withContext Result.failure(MissingApiKeyException())
+        if (apiKey == null) {
+            syncStatusFromCallError(MissingApiKeyException())
+            return@withContext Result.failure(MissingApiKeyException())
+        }
         if (!isNetworkAvailable()) {
-            return@withContext Result.failure(UnknownHostException("No internet connection"))
+            val netErr = UnknownHostException("No internet connection")
+            syncStatusFromCallError(netErr)
+            return@withContext Result.failure(netErr)
         }
 
         val totalBytes = inlineParts.sumOf { it.second.size }
@@ -266,14 +465,16 @@ class AiServiceManager(
             return@withContext Result.failure(PayloadTooLargeException())
         }
 
-        val model = modelOverride ?: _status.value.config.textVisionModel
+        ensureModelsLoadedSync(apiKey)
+
         val partsJson = JSONArray()
         for ((mime, bytes) in inlineParts) {
+            val cleanMime = normalizeInlineMime(mime)
             partsJson.put(
                 JSONObject().put(
                     "inlineData",
                     JSONObject()
-                        .put("mimeType", mime)
+                        .put("mimeType", cleanMime)
                         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 )
             )
@@ -285,17 +486,40 @@ class AiServiceManager(
             JSONArray().put(JSONObject().put("parts", partsJson))
         )
 
-        try {
-            val responseJson = postGenerateContent(model, apiKey, payload)
-            val text = extractTextFromResponse(responseJson)
-            if (text.isBlank()) {
-                Result.failure(IllegalStateException("Empty response from Gemini API"))
-            } else {
-                Result.success(text)
+        val availableText = GeminiModelCatalogFilter.textVisionCandidates(_status.value.config.availableModels)
+        val primary = modelOverride ?: _status.value.config.textVisionModel
+        val candidates = (listOf(primary) + availableText.take(4)).distinct()
+
+        var lastError: Throwable? = null
+        for (model in candidates) {
+            try {
+                val responseJson = postGenerateContent(model, apiKey, payload)
+                checkBlockedOrEmpty(responseJson)?.let { blockErr ->
+                    return@withContext Result.failure(IllegalStateException(blockErr))
+                }
+                val text = extractTextFromResponse(responseJson)
+                if (text.isNotBlank()) {
+                    if (modelOverride == null && model != _status.value.config.textVisionModel) {
+                        setSelectedModels(model, _status.value.config.imageEditModel)
+                    }
+                    markConnectedIfNeeded()
+                    return@withContext Result.success(text)
+                }
+                lastError = IllegalStateException("Empty response from Gemini ($model)")
+            } catch (e: GeminiHttpException) {
+                lastError = e
+                // Only fall back to another model if the model itself is missing/unsupported (400/404)
+                if (e.code != 404 && e.code != 400) {
+                    syncStatusFromCallError(e)
+                    return@withContext Result.failure(e)
+                }
+            } catch (t: Throwable) {
+                syncStatusFromCallError(t)
+                return@withContext Result.failure(t)
             }
-        } catch (t: Throwable) {
-            Result.failure(t)
         }
+        lastError?.let { syncStatusFromCallError(it) }
+        Result.failure(lastError ?: IllegalStateException("Gemini API request failed"))
     }
 
     suspend fun generateOrEditImage(
@@ -304,82 +528,175 @@ class AiServiceManager(
         modelOverride: String? = null
     ): Result<AiGeneratedImageResult> = withContext(Dispatchers.IO) {
         val apiKey = keyStore.loadKey()
-            ?: return@withContext Result.failure(MissingApiKeyException())
+        if (apiKey == null) {
+            syncStatusFromCallError(MissingApiKeyException())
+            return@withContext Result.failure(MissingApiKeyException())
+        }
         if (!isNetworkAvailable()) {
-            return@withContext Result.failure(UnknownHostException("No internet connection"))
+            val netErr = UnknownHostException("No internet connection")
+            syncStatusFromCallError(netErr)
+            return@withContext Result.failure(netErr)
         }
 
-        val model = modelOverride ?: _status.value.config.imageEditModel
+        val totalBytes = inlineImages.sumOf { it.second.size }
+        if (totalBytes > 18 * 1024 * 1024) {
+            return@withContext Result.failure(PayloadTooLargeException())
+        }
+
+        ensureModelsLoadedSync(apiKey)
+
         val partsJson = JSONArray()
         for ((mime, bytes) in inlineImages) {
             partsJson.put(
                 JSONObject().put(
                     "inlineData",
                     JSONObject()
-                        .put("mimeType", mime)
+                        .put("mimeType", normalizeInlineMime(mime))
                         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 )
             )
         }
         partsJson.put(JSONObject().put("text", prompt))
 
-        val generationConfig = JSONObject()
-            .put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+        val availableImageModels = GeminiModelCatalogFilter.imageEditCandidates(_status.value.config.availableModels)
+        val preferred = modelOverride ?: _status.value.config.imageEditModel
+        val fallbacks = listOf(
+            "gemini-2.5-flash-image",
+            "gemini-2.5-flash-image-preview",
+            "gemini-2.0-flash-exp-image-generation",
+            "gemini-3.1-flash-image-preview",
+            "gemini-3-pro-image-preview"
+        )
+        val candidates = (listOf(preferred) + availableImageModels + fallbacks)
+            .filter { it.isNotBlank() }
+            .distinct()
 
-        val payload = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("parts", partsJson)))
-            .put("generationConfig", generationConfig)
+        var lastError: Throwable? = null
 
-        try {
-            val responseJson = postGenerateContent(model, apiKey, payload)
-            val candidates = responseJson.optJSONArray("candidates")
-                ?: return@withContext Result.failure(IllegalStateException("No candidates in response"))
-            val firstCandidate = candidates.optJSONObject(0)
-                ?: return@withContext Result.failure(IllegalStateException("Empty candidate"))
-            val content = firstCandidate.optJSONObject("content")
-            val parts = content?.optJSONArray("parts") ?: JSONArray()
-
-            var imageBytes: ByteArray? = null
-            var imageMime = "image/png"
-            val textBuilder = StringBuilder()
-
-            for (i in 0 until parts.length()) {
-                val p = parts.optJSONObject(i) ?: continue
-                if (p.has("text")) {
-                    textBuilder.append(p.optString("text")).append('\n')
-                }
-                val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
-                if (inline != null && imageBytes == null) {
-                    val dataStr = inline.optString("data")
-                    val mimeStr = inline.optString("mimeType", inline.optString("mime_type", "image/png"))
-                    if (dataStr.isNotBlank()) {
-                        imageBytes = Base64.decode(dataStr, Base64.DEFAULT)
-                        imageMime = mimeStr
-                    }
-                }
-            }
-
-            if (imageBytes == null) {
-                val reason = textBuilder.toString().trim().ifBlank {
-                    "Selected model ($model) did not return an edited image. Select an image-generation capable Gemini model in AI Settings."
-                }
-                return@withContext Result.failure(IllegalStateException(reason))
-            }
-
-            Result.success(
-                AiGeneratedImageResult(
-                    imageBytes = imageBytes,
-                    mimeType = imageMime,
-                    caption = textBuilder.toString().trim()
-                )
+        for (model in candidates) {
+            val modalityAttempts = listOf(
+                JSONArray().put("TEXT").put("IMAGE"),
+                JSONArray().put("IMAGE")
             )
-        } catch (t: Throwable) {
-            Result.failure(t)
+            for (modalities in modalityAttempts) {
+                val payload = JSONObject()
+                    .put("contents", JSONArray().put(JSONObject().put("parts", partsJson)))
+                    .put("generationConfig", JSONObject().put("responseModalities", modalities))
+
+                try {
+                    val responseJson = postGenerateContent(model, apiKey, payload)
+                    checkBlockedOrEmpty(responseJson)?.let { blockMsg ->
+                        lastError = IllegalStateException(blockMsg)
+                        break
+                    }
+                    val firstCandidate = responseJson.optJSONArray("candidates")?.optJSONObject(0)
+                    val parts = firstCandidate?.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+
+                    var imageBytes: ByteArray? = null
+                    var imageMime = "image/png"
+                    val textBuilder = StringBuilder()
+
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        if (p.has("text")) {
+                            textBuilder.append(p.optString("text")).append('\n')
+                        }
+                        val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data")
+                        if (inline != null && imageBytes == null) {
+                            val dataStr = inline.optString("data")
+                            val mimeStr = inline.optString("mimeType", inline.optString("mime_type", "image/png"))
+                            if (dataStr.isNotBlank()) {
+                                imageBytes = Base64.decode(dataStr, Base64.DEFAULT)
+                                imageMime = mimeStr
+                            }
+                        }
+                    }
+
+                    if (imageBytes != null) {
+                        if (modelOverride == null && model != _status.value.config.imageEditModel) {
+                            setSelectedModels(_status.value.config.textVisionModel, model)
+                        }
+                        markConnectedIfNeeded()
+                        return@withContext Result.success(
+                            AiGeneratedImageResult(
+                                imageBytes = imageBytes,
+                                mimeType = imageMime,
+                                caption = textBuilder.toString().trim()
+                            )
+                        )
+                    } else {
+                        val note = textBuilder.toString().trim()
+                        lastError = IllegalStateException(
+                            if (note.isNotBlank()) "$model returned text without image: $note"
+                            else "Model $model did not return an image."
+                        )
+                    }
+                } catch (e: GeminiHttpException) {
+                    lastError = e
+                    if (e.code !in listOf(400, 404)) {
+                        syncStatusFromCallError(e)
+                        return@withContext Result.failure(e)
+                    }
+                    // If 404, skip second modality attempt and move to next candidate model
+                    if (e.code == 404) break
+                } catch (t: Throwable) {
+                    syncStatusFromCallError(t)
+                    return@withContext Result.failure(t)
+                }
+            }
+        }
+
+        lastError?.let { syncStatusFromCallError(it) }
+        Result.failure(
+            lastError ?: IllegalStateException("No available Gemini image editing model returned an image.")
+        )
+    }
+
+    private fun markConnectedIfNeeded() {
+        val current = _status.value
+        if (current.status != AiConnectionStatus.CONNECTED) {
+            val count = current.config.availableModels.size
+            _status.value = current.copy(
+                status = AiConnectionStatus.CONNECTED,
+                statusMessageFa = if (count > 0) "متصل شد ($count مدل آماده)" else "متصل شد",
+                statusMessageEn = if (count > 0) "Connected ($count models ready)" else "Connected"
+            )
+        }
+    }
+
+    private fun syncStatusFromCallError(t: Throwable) {
+        when (t) {
+            is MissingApiKeyException -> {
+                _status.value = _status.value.copy(
+                    status = AiConnectionStatus.NOT_CONFIGURED,
+                    statusMessageFa = "کلید API وارد نشده است",
+                    statusMessageEn = "No API key configured"
+                )
+            }
+            is UnknownHostException -> {
+                val mapped = mapThrowableToMessages(t)
+                _status.value = _status.value.copy(
+                    status = AiConnectionStatus.ERROR,
+                    statusMessageFa = mapped.first,
+                    statusMessageEn = mapped.second
+                )
+            }
+            is GeminiHttpException -> {
+                if (t.code in listOf(400, 401, 403)) {
+                    val mapped = mapThrowableToMessages(t)
+                    _status.value = _status.value.copy(
+                        status = AiConnectionStatus.ERROR,
+                        statusMessageFa = mapped.first,
+                        statusMessageEn = mapped.second
+                    )
+                }
+            }
         }
     }
 
     fun createGeminiInpaintingProvider(): InpaintingProvider = object : InpaintingProvider {
-        override val providerName: String = "Google Gemini (${_status.value.config.imageEditModel})"
+        override val providerName: String
+            get() = "Google Gemini (${_status.value.config.imageEditModel})"
         override val isConfigured: Boolean
             get() = !keyStore.loadKey().isNullOrBlank()
 
@@ -397,6 +714,37 @@ class AiServiceManager(
                 )
             )
         }
+    }
+
+    internal fun normalizeInlineMime(rawMime: String): String {
+        val m = rawMime.lowercase().trim()
+        return when {
+            m == "audio/x-wav" || m == "audio/wave" -> "audio/wav"
+            m == "audio/x-m4a" || m == "audio/m4a" || m == "audio/mp4a-latm" -> "audio/mp4"
+            m == "audio/x-aac" || m == "audio/aac-adts" -> "audio/aac"
+            m == "audio/x-flac" -> "audio/flac"
+            m == "image/jpg" -> "image/jpeg"
+            m.isBlank() || m == "application/octet-stream" -> "audio/mp4"
+            else -> m
+        }
+    }
+
+    private fun checkBlockedOrEmpty(json: JSONObject): String? {
+        val promptFeedback = json.optJSONObject("promptFeedback")
+        val blockReason = promptFeedback?.optString("blockReason").orEmpty()
+        if (blockReason.isNotBlank()) {
+            return "Request blocked by Gemini safety filter ($blockReason)."
+        }
+        val candidates = json.optJSONArray("candidates")
+        if (candidates == null || candidates.length() == 0) {
+            return "Gemini returned no response candidates."
+        }
+        val first = candidates.optJSONObject(0) ?: return "Gemini returned an empty candidate."
+        val finish = first.optString("finishReason")
+        if (finish in listOf("SAFETY", "RECITATION", "IMAGE_SAFETY", "PROHIBITED_CONTENT", "NO_IMAGE")) {
+            return "Gemini stopped generation ($finish). Try adjusting the prompt or image."
+        }
+        return null
     }
 
     private fun postGenerateContent(model: String, apiKey: String, payload: JSONObject): JSONObject {
@@ -437,7 +785,7 @@ class AiServiceManager(
                     append(t)
                 }
             }
-        }
+        }.trim()
     }
 
     private fun readStream(stream: java.io.InputStream?): String {
@@ -467,8 +815,8 @@ class AiServiceManager(
 
     private fun mapThrowableToMessages(t: Throwable): Pair<String, String> = when (t) {
         is MissingApiKeyException ->
-            "کلید API تنظیم نشده است. ابتدا در بخش راهنمای هوش مصنوعی کلید خود را وارد کنید." to
-                "API key not configured. Enter your key in the AI Guide screen first."
+            "کلید API تنظیم نشده است. ابتدا کلید خود را در بخش AI وارد کنید." to
+                "API key not configured. Enter your key in the AI screen first."
         is UnknownHostException ->
             "عدم اتصال به اینترنت یا خطای DNS." to "No internet connection or DNS failure."
         is SocketTimeoutException ->
@@ -476,8 +824,11 @@ class AiServiceManager(
         is PayloadTooLargeException ->
             "حجم فایل بیش از سقف مجاز (۱۸ مگابایت) است." to "File size exceeds 18 MB upload limit."
         is GeminiHttpException -> {
-            val (fa, en) = parseApiErrorMessage(t.code, t.message ?: "")
-            fa to en
+            if (t.message.orEmpty().isNotBlank()) {
+                (t.message ?: "خطای API (${t.code})") to (t.message ?: "API error (${t.code})")
+            } else {
+                parseApiErrorMessage(t.code, "")
+            }
         }
         else -> "خطای هوش مصنوعی: ${t.localizedMessage ?: t.javaClass.simpleName}" to
             "AI error: ${t.localizedMessage ?: t.javaClass.simpleName}"

@@ -532,7 +532,7 @@ class PdfEngine(
                         }
                         bmp.recycle()
                         val ocrRes = aiServiceManager.generateText(
-                            prompt = "Extract all text and tables from this PDF page. Use | for table columns if a table exists.",
+                            prompt = com.nine.tools.core.ai.AiPromptTemplates.pdfOcrInstruction(),
                             inlineParts = listOf("image/jpeg" to jpg)
                         )
                         ocrRes.getOrNull()?.takeIf { it.isNotBlank() }?.let { text = it.trim() }

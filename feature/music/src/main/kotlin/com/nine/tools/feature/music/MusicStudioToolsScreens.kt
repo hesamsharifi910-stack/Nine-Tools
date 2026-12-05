@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -70,11 +72,13 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
+import com.nine.tools.core.ai.AiPromptTemplates
 import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.OperationManager
 import com.nine.tools.core.common.OperationState
+import com.nine.tools.core.common.QualityPreset
 import com.nine.tools.core.common.ToolCategory
 import com.nine.tools.core.common.tr
 import com.nine.tools.core.database.HistoryRepository
@@ -91,6 +95,7 @@ import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.OutputResultCard
 import com.nine.tools.core.ui.components.PrimaryStudioButton
 import com.nine.tools.core.ui.components.ProcessingProgressCard
+import com.nine.tools.core.ui.components.QualityPresetSelector
 import com.nine.tools.core.ui.theme.JetBrainsMonoFontFamily
 import com.nine.tools.core.ui.theme.NinePalette
 import kotlinx.coroutines.Dispatchers
@@ -316,7 +321,11 @@ fun AudioMixerScreen(
     val scope = rememberCoroutineScope()
     val clips = remember { mutableStateListOf<AudioMixClip>() }
     var outputFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
+    var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+    val supportedFormats = remember {
+        AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
+    }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
@@ -399,6 +408,21 @@ fun AudioMixerScreen(
 
         if (clips.isNotEmpty()) {
             item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        supportedFormats.forEach { fmt ->
+                            FilterChip(selected = outputFormat == fmt, onClick = { outputFormat = fmt }, label = { Text(fmt.label) })
+                        }
+                    }
+                    if (outputFormat != AudioOutputFormat.WAV && outputFormat != AudioOutputFormat.FLAC) {
+                        Spacer(Modifier.height(10.dp))
+                        QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                    }
+                }
+            }
+            item {
                 PrimaryStudioButton(
                     text = tr(lang, "ادغام و ساخت ریمیکس نهایی", "Merge & Export Remix"),
                     icon = Icons.Filled.Save,
@@ -409,12 +433,19 @@ fun AudioMixerScreen(
                         val opId = OperationManager.start("ادغام و ریمیکس", "Mixing Audio")
                         val workDir = File(context.cacheDir, "nt_mix_${System.currentTimeMillis()}").apply { mkdirs() }
                         val outTemp = storage.createTempWorkFile("amix_", outputFormat.ext)
+                        val bitrateBps = when (qualityPreset) {
+                            QualityPreset.LOW -> 96_000
+                            QualityPreset.MEDIUM -> 160_000
+                            QualityPreset.HIGH -> 256_000
+                            QualityPreset.ORIGINAL -> 320_000
+                        }
                         opState = OperationState.Processing(0.05f, "در حال پردازش ترک‌ها...", "Mixing audio tracks...")
                         try {
                             pcmEngine.mergeAndMixClipsToFile(
                                 clips = clips.toList(),
                                 outFile = outTemp,
                                 outputFormat = outputFormat,
+                                bitrateBps = bitrateBps,
                                 tempWorkDir = workDir
                             ) { p ->
                                 opState = OperationState.Processing(p, "ادغام ${(p * 100).roundToInt()}%...", "Mixing ${(p * 100).roundToInt()}%...")
@@ -423,7 +454,7 @@ fun AudioMixerScreen(
                                 outTemp, StorageCategory.MUSIC, "remix",
                                 "remix_${clips.size}_tracks", outputFormat.ext, outputFormat.mimeType
                             )
-                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "ریمیکس و ادغام صوت", "Audio Mixer", "${clips.size} tracks", saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "ریمیکس و ادغام صوت", "Audio Mixer", "${clips.size} clips", saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
                             opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "ریمیکس نهایی ذخیره شد", "Remix exported")
                         } catch (t: Throwable) {
                             opState = OperationState.Error(t.toAppError())
@@ -464,6 +495,7 @@ fun AudioSpeedScreen(
     var origDurationMs by remember { mutableStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.25f) }
     var preservePitch by remember { mutableStateOf(true) }
+    var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
@@ -554,6 +586,8 @@ fun AudioSpeedScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
             }
         }
 
@@ -568,9 +602,15 @@ fun AudioSpeedScreen(
                 scope.launch {
                     val opId = OperationManager.start("تغییر سرعت صوت", "Changing Audio Speed")
                     val tempOut = storage.createTempWorkFile("aspeed_", "m4a")
+                    val bitrateBps = when (qualityPreset) {
+                        QualityPreset.LOW -> 96_000
+                        QualityPreset.MEDIUM -> 160_000
+                        QualityPreset.HIGH -> 256_000
+                        QualityPreset.ORIGINAL -> 320_000
+                    }
                     opState = OperationState.Processing(0.15f, "در حال تغییر سرعت با Sonic...", "Processing speed ${String.format("%.2fx", speed)}...")
                     try {
-                        media3.exportAudioWithSpeed(uri, tempOut, speed, preservePitch) { p ->
+                        media3.exportAudioWithSpeed(uri, tempOut, speed, preservePitch, bitrateBps = bitrateBps) { p ->
                             opState = OperationState.Processing(p, "در حال پردازش ${(p * 100).roundToInt()}%...", "Exporting ${(p * 100).roundToInt()}%...")
                         }
                         val saved = storage.saveFileToNineTools(
@@ -635,22 +675,19 @@ fun AiAudioToTextScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = tr(
-                        lang,
-                        "توجه حقوقی و حریم خصوصی: فایل صوتی فقط با تایید شما به Gemini API ارسال می‌شود. برای آهنگ‌های تجاری دارای کپی‌رایت، متن کامل ترانه بازتولید نمی‌شود و خلاصه مضمون ارائه می‌گردد.",
-                        "Legal & Privacy Notice: Audio is uploaded to Gemini only on action. For commercial copyrighted songs, full lyrics are not reproduced—only a brief theme summary is provided."
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!hasKey) {
+        if (!hasKey) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.VpnKey, contentDescription = null, tint = NinePalette.AmberAccent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = tr(lang, "برای تبدیل صوت به متن کلید Gemini API را تنظیم کنید.", "Configure your Gemini API key to transcribe audio."),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = onOpenAiGuide, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.VpnKey, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
                         Text(tr(lang, "تنظیم کلید Gemini API", "Configure Gemini API Key"))
                     }
                 }
@@ -663,12 +700,12 @@ fun AiAudioToTextScreen(
                     FilterChip(
                         selected = userOwnedSpeechMode,
                         onClick = { userOwnedSpeechMode = true },
-                        label = { Text(tr(lang, "صوت شخصی / مجاز (تبدیل به متن)", "User Audio (Transcribe)")) }
+                        label = { Text(tr(lang, "صوت شخصی / گفتار", "Speech Transcribe")) }
                     )
                     FilterChip(
                         selected = !userOwnedSpeechMode,
                         onClick = { userOwnedSpeechMode = false },
-                        label = { Text(tr(lang, "آهنگ (خلاصه مضمون)", "Song Theme Summary")) }
+                        label = { Text(tr(lang, "تحلیل و خلاصه آهنگ", "Music Analysis")) }
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -699,22 +736,44 @@ fun AiAudioToTextScreen(
             ) {
                 scope.launch {
                     val opId = OperationManager.start("صوت به متن AI", "AI Audio to Text")
-                    opState = OperationState.Processing(0.35f, "آماده‌سازی و ارسال صوت...", "Preparing & sending to Gemini...")
+                    opState = OperationState.Processing(0.30f, "آماده‌سازی صوت...", "Preparing audio for Gemini...")
                     try {
                         val parts = if (selectedUri != null) {
                             val uri = selectedUri!!
                             val meta = storage.readInputMeta(uri)
                             val temp = storage.copyUriToTempFile(uri, "ai_aud_", meta.extension)
-                            val bytes = temp.readBytes()
-                            temp.delete()
-                            listOf((meta.mimeType.ifBlank { "audio/mpeg" }) to bytes)
+                            try {
+                                val rawSize = temp.length()
+                                if (rawSize > 15L * 1024L * 1024L) {
+                                    // Compress large audio cleanly to speech-optimized 16 kHz mono M4A so Gemini inline payload succeeds
+                                    opState = OperationState.Processing(0.35f, "فشرده‌سازی صوت حجیم...", "Compressing large audio...")
+                                    val tempPcm = storage.createTempWorkFile("ai_pcm_", "pcm")
+                                    val tempM4a = storage.createTempWorkFile("ai_opt_", "m4a")
+                                    try {
+                                        pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = 16000, targetChannels = 1)
+                                        pcmEngine.encodePcmToFormat(
+                                            pcmFile = tempPcm,
+                                            outFile = tempM4a,
+                                            outputFormat = AudioOutputFormat.M4A,
+                                            sampleRate = 16000,
+                                            channels = 1,
+                                            bitrateBps = 48_000
+                                        )
+                                        listOf("audio/mp4" to tempM4a.readBytes())
+                                    } finally {
+                                        tempPcm.delete()
+                                        tempM4a.delete()
+                                    }
+                                } else {
+                                    listOf((meta.mimeType.ifBlank { "audio/mpeg" }) to temp.readBytes())
+                                }
+                            } finally {
+                                temp.delete()
+                            }
                         } else emptyList()
 
-                        val prompt = if (userOwnedSpeechMode) {
-                            "Transcribe the spoken words in the provided audio file accurately in its original language (Persian, English, etc.), cleanly formatted into paragraphs. Note: If this is a copyrighted commercial song rather than user speech, do NOT transcribe full copyrighted lyrics; instead summarize its musical mood and theme briefly."
-                        } else {
-                            "Provide a brief, helpful description and thematic summary of the song/audio${if (songTitleHint.isNotBlank()) " titled '$songTitleHint'" else ""}. Do NOT reproduce full copyrighted lyrics."
-                        }
+                        opState = OperationState.Processing(0.65f, "ارسال و تحلیل با Gemini...", "Analyzing with Gemini...")
+                        val prompt = AiPromptTemplates.audioToTextInstruction(userOwnedSpeechMode, songTitleHint)
                         val res = aiServiceManager.generateText(prompt, parts)
                         res.fold(
                             onSuccess = { txt ->

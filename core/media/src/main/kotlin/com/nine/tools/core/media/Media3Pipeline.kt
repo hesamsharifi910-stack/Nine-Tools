@@ -15,16 +15,23 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.SonicAudioProcessor
+import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
+import androidx.media3.muxer.Muxer
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
@@ -32,10 +39,13 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -104,26 +114,70 @@ class Media3Pipeline(private val context: Context) {
         audioMimeType: String = MimeTypes.AUDIO_AAC,
         targetHeight: Int? = null,
         targetFrameRate: Int? = null,
+        targetBitrateBps: Int? = null,
         onProgress: (Float) -> Unit
     ): ExportResult {
+        val hasAudio = withContext(Dispatchers.IO) {
+            runCatching { inspectVideo(inputUri).hasAudio }.getOrDefault(true)
+        }
         val mediaItem = MediaItem.fromUri(inputUri)
         val videoEffects = mutableListOf<Effect>()
         if (targetHeight != null && targetHeight > 0) {
             videoEffects.add(Presentation.createForHeight(targetHeight))
         }
+        if (targetFrameRate != null && targetFrameRate > 0) {
+            videoEffects.add(FrameDropEffect.createDefaultFrameDropEffect(targetFrameRate.toFloat()))
+        }
         val editedBuilder = EditedMediaItem.Builder(mediaItem)
             .setEffects(Effects(emptyList(), videoEffects))
-        if (targetFrameRate != null && targetFrameRate > 0) {
-            editedBuilder.setFrameRate(targetFrameRate)
+        if (!hasAudio) {
+            editedBuilder.setRemoveAudio(true)
         }
+
+        val isWebm = videoMimeType == MimeTypes.VIDEO_VP9 || videoMimeType == MimeTypes.VIDEO_VP8
+        val effectiveAudioMime = when {
+            !hasAudio -> null
+            isWebm -> MimeTypes.AUDIO_OPUS
+            else -> audioMimeType
+        }
+
         return runTransformer(
             videoMimeType = videoMimeType,
-            audioMimeType = audioMimeType,
+            audioMimeType = effectiveAudioMime,
+            targetBitrateBps = targetBitrateBps,
+            useWebmMuxer = isWebm,
             outputFile = outputFile,
             onProgress = onProgress
         ) { transformer ->
             transformer.start(editedBuilder.build(), outputFile.absolutePath)
         }
+    }
+
+    suspend fun transcodeVideoToMkv(
+        inputUri: Uri,
+        outputFile: File,
+        tempMp4File: File,
+        targetHeight: Int? = null,
+        targetFrameRate: Int? = null,
+        targetBitrateBps: Int? = null,
+        onProgress: (Float) -> Unit
+    ): ExportResult {
+        val res = transcodeVideo(
+            inputUri = inputUri,
+            outputFile = tempMp4File,
+            videoMimeType = MimeTypes.VIDEO_H264,
+            audioMimeType = MimeTypes.AUDIO_AAC,
+            targetHeight = targetHeight,
+            targetFrameRate = targetFrameRate,
+            targetBitrateBps = targetBitrateBps
+        ) { p ->
+            onProgress(p * 0.78f)
+        }
+        MkvEbmlMuxer.remuxMp4ToMkv(tempMp4File, outputFile) { p ->
+            onProgress(0.78f + p * 0.22f)
+        }
+        onProgress(1f)
+        return res
     }
 
     suspend fun trimVideo(
@@ -133,6 +187,9 @@ class Media3Pipeline(private val context: Context) {
         endMs: Long,
         onProgress: (Float) -> Unit
     ): ExportResult {
+        val hasAudio = withContext(Dispatchers.IO) {
+            runCatching { inspectVideo(inputUri).hasAudio }.getOrDefault(true)
+        }
         val mediaItem = MediaItem.Builder()
             .setUri(inputUri)
             .setClippingConfiguration(
@@ -142,14 +199,15 @@ class Media3Pipeline(private val context: Context) {
                     .build()
             )
             .build()
-        val edited = EditedMediaItem.Builder(mediaItem).build()
+        val editedBuilder = EditedMediaItem.Builder(mediaItem)
+        if (!hasAudio) editedBuilder.setRemoveAudio(true)
         return runTransformer(
             videoMimeType = MimeTypes.VIDEO_H264,
-            audioMimeType = MimeTypes.AUDIO_AAC,
+            audioMimeType = if (hasAudio) MimeTypes.AUDIO_AAC else null,
             outputFile = outputFile,
             onProgress = onProgress
         ) { transformer ->
-            transformer.start(edited, outputFile.absolutePath)
+            transformer.start(editedBuilder.build(), outputFile.absolutePath)
         }
     }
 
@@ -168,7 +226,7 @@ class Media3Pipeline(private val context: Context) {
                 .setEffects(effects)
                 .build()
         }
-        val sequence = EditedMediaItemSequence(items)
+        val sequence = EditedMediaItemSequence.Builder(items).build()
         val composition = Composition.Builder(listOf(sequence)).build()
         return runTransformer(
             videoMimeType = MimeTypes.VIDEO_H264,
@@ -205,6 +263,7 @@ class Media3Pipeline(private val context: Context) {
         preservePitch: Boolean,
         startMs: Long? = null,
         endMs: Long? = null,
+        bitrateBps: Int? = null,
         onProgress: (Float) -> Unit
     ): ExportResult {
         val itemBuilder = MediaItem.Builder().setUri(inputUri)
@@ -227,6 +286,7 @@ class Media3Pipeline(private val context: Context) {
         return runTransformer(
             videoMimeType = null,
             audioMimeType = MimeTypes.AUDIO_AAC,
+            targetBitrateBps = bitrateBps,
             outputFile = outputFile,
             onProgress = onProgress
         ) { transformer ->
@@ -243,6 +303,9 @@ class Media3Pipeline(private val context: Context) {
         style: SubtitleBurnInStyle,
         onProgress: (Float) -> Unit
     ): ExportResult {
+        val hasAudio = withContext(Dispatchers.IO) {
+            runCatching { inspectVideo(inputUri).hasAudio }.getOrDefault(true)
+        }
         val w = videoWidth.coerceAtLeast(360)
         val h = videoHeight.coerceAtLeast(360)
         val dynamicOverlay = object : BitmapOverlay() {
@@ -269,16 +332,16 @@ class Media3Pipeline(private val context: Context) {
         }
 
         val overlayEffect = OverlayEffect(listOf(dynamicOverlay))
-        val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+        val editedBuilder = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
             .setEffects(Effects(emptyList(), listOf(overlayEffect)))
-            .build()
+        if (!hasAudio) editedBuilder.setRemoveAudio(true)
         return runTransformer(
             videoMimeType = MimeTypes.VIDEO_H264,
-            audioMimeType = MimeTypes.AUDIO_AAC,
+            audioMimeType = if (hasAudio) MimeTypes.AUDIO_AAC else null,
             outputFile = outputFile,
             onProgress = onProgress
         ) { transformer ->
-            transformer.start(edited, outputFile.absolutePath)
+            transformer.start(editedBuilder.build(), outputFile.absolutePath)
         }
     }
 
@@ -321,6 +384,8 @@ class Media3Pipeline(private val context: Context) {
     private suspend fun runTransformer(
         videoMimeType: String?,
         audioMimeType: String?,
+        targetBitrateBps: Int? = null,
+        useWebmMuxer: Boolean = false,
         outputFile: File,
         onProgress: (Float) -> Unit,
         starter: (Transformer) -> Unit
@@ -348,6 +413,19 @@ class Media3Pipeline(private val context: Context) {
             val builder = Transformer.Builder(context)
             if (videoMimeType != null) builder.setVideoMimeType(videoMimeType)
             if (audioMimeType != null) builder.setAudioMimeType(audioMimeType)
+            if (targetBitrateBps != null && targetBitrateBps > 0 && videoMimeType != null) {
+                val encFactory = DefaultEncoderFactory.Builder(context)
+                    .setRequestedVideoEncoderSettings(
+                        VideoEncoderSettings.Builder()
+                            .setBitrate(targetBitrateBps)
+                            .build()
+                    )
+                    .build()
+                builder.setEncoderFactory(encFactory)
+            }
+            if (useWebmMuxer) {
+                builder.setMuxerFactory(WebmMuxerFactory())
+            }
             builder.addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     finished = true
@@ -388,6 +466,94 @@ class Media3Pipeline(private val context: Context) {
                 handler.removeCallbacks(pollRunnable)
                 runCatching { outputFile.delete() }
                 if (cont.isActive) cont.resumeWithException(t)
+            }
+        }
+    }
+
+    private class WebmMuxerFactory : Muxer.Factory {
+        override fun create(path: String): Muxer {
+            return try {
+                val mm = android.media.MediaMuxer(path, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
+                WebmMuxer(mm)
+            } catch (t: Throwable) {
+                throw Muxer.MuxerException("Failed to create WebM MediaMuxer for $path", t)
+            }
+        }
+
+        override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = when (trackType) {
+            C.TRACK_TYPE_VIDEO -> ImmutableList.of(MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_VP8)
+            C.TRACK_TYPE_AUDIO -> ImmutableList.of(MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
+            else -> ImmutableList.of()
+        }
+    }
+
+    private class WebmMuxer(
+        private val mediaMuxer: android.media.MediaMuxer
+    ) : Muxer {
+        private var started = false
+
+        private class Token(val trackIndex: Int) : Muxer.TrackToken
+
+        override fun addTrack(format: Format): Muxer.TrackToken {
+            val mime = format.sampleMimeType
+                ?: throw Muxer.MuxerException("Missing sampleMimeType", IllegalArgumentException())
+            val mediaFormat = if (MimeTypes.isVideo(mime)) {
+                android.media.MediaFormat.createVideoFormat(mime, format.width, format.height).also { mf ->
+                    MediaFormatUtil.maybeSetColorInfo(mf, format.colorInfo)
+                    runCatching { mediaMuxer.setOrientationHint(format.rotationDegrees) }
+                }
+            } else {
+                android.media.MediaFormat.createAudioFormat(mime, format.sampleRate, format.channelCount).also { mf ->
+                    MediaFormatUtil.maybeSetString(mf, android.media.MediaFormat.KEY_LANGUAGE, format.language)
+                }
+            }
+            MediaFormatUtil.setCsdBuffers(mediaFormat, format.initializationData)
+            return try {
+                val idx = mediaMuxer.addTrack(mediaFormat)
+                Token(idx)
+            } catch (t: Throwable) {
+                throw Muxer.MuxerException("Failed to add WebM track $mime", t)
+            }
+        }
+
+        override fun writeSampleData(
+            trackToken: Muxer.TrackToken,
+            byteBuffer: ByteBuffer,
+            bufferInfo: android.media.MediaCodec.BufferInfo
+        ) {
+            val token = trackToken as? Token
+                ?: throw Muxer.MuxerException("Invalid WebM TrackToken", IllegalArgumentException())
+            try {
+                if (!started) {
+                    mediaMuxer.start()
+                    started = true
+                }
+                mediaMuxer.writeSampleData(token.trackIndex, byteBuffer, bufferInfo)
+            } catch (t: Throwable) {
+                throw Muxer.MuxerException("Failed to write WebM sample data", t)
+            }
+        }
+
+        override fun addMetadataEntry(metadataEntry: Metadata.Entry) {
+            // Container-level metadata ignored for WebM MediaMuxer
+        }
+
+        override fun close() {
+            var stopErr: Throwable? = null
+            if (started) {
+                try {
+                    mediaMuxer.stop()
+                } catch (t: Throwable) {
+                    stopErr = t
+                }
+            }
+            try {
+                mediaMuxer.release()
+            } catch (t: Throwable) {
+                if (stopErr == null) stopErr = t
+            }
+            if (stopErr != null) {
+                throw Muxer.MuxerException("Failed to close WebM MediaMuxer", stopErr)
             }
         }
     }

@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import com.nine.tools.core.common.AppError
 import com.nine.tools.core.common.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -21,12 +22,16 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 
+/**
+ * Strictly the 5 requested functional folders under the root Nine Tools directory:
+ * "Videos", "APK Files", "PDFs", "Images", and "Music".
+ */
 enum class StorageCategory(val folderName: String) {
-    PICTURES("pictures"),
-    VIDEOS("videos"),
-    MUSIC("music"),
-    APK("apk"),
-    PDF("pdf")
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    MUSIC("Music"),
+    APK("APK Files"),
+    PDF("PDFs")
 }
 
 data class SavedOutput(
@@ -45,7 +50,10 @@ data class InputFileMeta(
     val extension: String
 )
 
-class NineToolsStorage(private val context: Context) {
+class NineToolsStorage(
+    private val context: Context,
+    private val settingsRepository: SettingsRepository? = null
+) {
 
     fun getAvailableBytes(): Long {
         val dir = context.getExternalFilesDir(null) ?: context.filesDir
@@ -55,6 +63,54 @@ class NineToolsStorage(private val context: Context) {
 
     fun hasEnoughSpace(estimatedBytes: Long = 10L * 1024 * 1024): Boolean {
         return getAvailableBytes() > estimatedBytes
+    }
+
+    fun hasPersistedSafRoot(uriString: String): Boolean {
+        if (uriString.isBlank()) return false
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val hasPerm = context.contentResolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission && it.isWritePermission
+        }
+        if (!hasPerm) return false
+        val doc = DocumentFile.fromTreeUri(context, uri)
+        return doc != null && doc.exists() && doc.isDirectory && doc.canWrite()
+    }
+
+    /**
+     * Initializes `Nine Tools/` inside the user-selected root tree URI (or uses the picked
+     * folder directly if already named `Nine Tools`) and ensures ONLY the 5 category subfolders exist:
+     * Videos, APK Files, PDFs, Images, Music.
+     */
+    suspend fun initializeRootFolder(pickedTreeUri: Uri): String = withContext(Dispatchers.IO) {
+        val rootDoc = DocumentFile.fromTreeUri(context, pickedTreeUri)
+            ?: throw IllegalStateException("Cannot access selected folder")
+
+        val nineToolsDir = ensureNineToolsRoot(rootDoc)
+        StorageCategory.entries.forEach { category ->
+            ensureSubdir(nineToolsDir, category.folderName)
+        }
+        val label = if (rootDoc.name.equals("Nine Tools", ignoreCase = true)) {
+            "Nine Tools/"
+        } else {
+            val base = rootDoc.name?.takeIf { it.isNotBlank() } ?: "Root"
+            "$base/Nine Tools/"
+        }
+        settingsRepository?.setSafRootConfig(pickedTreeUri.toString(), label)
+        label
+    }
+
+    private fun ensureNineToolsRoot(pickedDoc: DocumentFile): DocumentFile {
+        if (pickedDoc.name.equals("Nine Tools", ignoreCase = true) && pickedDoc.isDirectory) {
+            return pickedDoc
+        }
+        return ensureSubdir(pickedDoc, "Nine Tools")
+    }
+
+    private fun ensureSubdir(parent: DocumentFile, name: String): DocumentFile {
+        val existing = parent.findFile(name)
+        if (existing != null && existing.isDirectory) return existing
+        return parent.createDirectory(name)
+            ?: throw IllegalStateException("Unable to create folder: $name")
     }
 
     fun readInputMeta(uri: Uri): InputFileMeta {
@@ -115,7 +171,7 @@ class NineToolsStorage(private val context: Context) {
     suspend fun saveFileToNineTools(
         sourceFile: File,
         category: StorageCategory,
-        subfolder: String,
+        subfolder: String = "",
         baseName: String,
         extension: String,
         mimeType: String
@@ -128,9 +184,16 @@ class NineToolsStorage(private val context: Context) {
         val timestamp = FormatUtils.formatTimestampForFile()
         val finalName = "${cleanBase}_$timestamp.$cleanExt"
 
+        // 1. Prefer user-configured SAF root `Nine Tools/<Category>/` directly
+        val safUriStr = settingsRepository?.currentSafRootUri().orEmpty()
+        if (safUriStr.isNotBlank() && hasPersistedSafRoot(safUriStr)) {
+            val safOut = trySaveViaSaf(safUriStr, sourceFile, category, finalName, mimeType)
+            if (safOut != null) return@withContext safOut
+        }
+
+        // 2. Fallback to MediaStore directly inside `Nine Tools/<Category>` (no extra sub-subfolders)
         val mediaUri = trySaveViaMediaStore(
             category = category,
-            subfolder = subfolder,
             fileName = finalName,
             mimeType = mimeType,
             writeBlock = { os ->
@@ -141,16 +204,17 @@ class NineToolsStorage(private val context: Context) {
             val rootFolder = mediaRootFolder(category)
             return@withContext SavedOutput(
                 uri = mediaUri,
-                displayPath = "$rootFolder/Nine Tools/${category.folderName}/$subfolder/$finalName",
+                displayPath = "$rootFolder/Nine Tools/${category.folderName}/$finalName",
                 fileName = finalName,
                 sizeBytes = sourceFile.length(),
                 mimeType = mimeType
             )
         }
 
+        // 3. Last-resort app-specific directory preserving the exact 5 categories
         val appFolder = File(
             context.getExternalFilesDir(null) ?: context.filesDir,
-            "Nine Tools/${category.folderName}/$subfolder"
+            "Nine Tools/${category.folderName}"
         ).apply { mkdirs() }
         val destFile = File(appFolder, finalName)
         FileInputStream(sourceFile).use { input ->
@@ -161,16 +225,46 @@ class NineToolsStorage(private val context: Context) {
         val providerUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile)
         SavedOutput(
             uri = providerUri,
-            displayPath = destFile.absolutePath,
+            displayPath = "Nine Tools/${category.folderName}/$finalName",
             fileName = finalName,
             sizeBytes = destFile.length(),
             mimeType = mimeType
         )
     }
 
+    private fun trySaveViaSaf(
+        safUriStr: String,
+        sourceFile: File,
+        category: StorageCategory,
+        finalName: String,
+        mimeType: String
+    ): SavedOutput? = runCatching {
+        val treeUri = Uri.parse(safUriStr)
+        val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return null
+        val nineToolsDir = ensureNineToolsRoot(rootDoc)
+        val catDir = ensureSubdir(nineToolsDir, category.folderName)
+        // Use octet-stream if provider might alter custom extensions (e.g., .apks, .mkv) unless standard
+        val createMime = mimeType.ifBlank { "application/octet-stream" }
+        val outDoc = catDir.createFile(createMime, finalName) ?: return null
+        context.contentResolver.openOutputStream(outDoc.uri)?.use { os ->
+            FileInputStream(sourceFile).use { it.copyTo(os, 32 * 1024) }
+        } ?: run {
+            runCatching { outDoc.delete() }
+            return null
+        }
+        val actualName = outDoc.name ?: finalName
+        SavedOutput(
+            uri = outDoc.uri,
+            displayPath = "Nine Tools/${category.folderName}/$actualName",
+            fileName = actualName,
+            sizeBytes = sourceFile.length(),
+            mimeType = mimeType
+        )
+    }.getOrNull()
+
     suspend fun saveStreamToNineTools(
         category: StorageCategory,
-        subfolder: String,
+        subfolder: String = "",
         baseName: String,
         extension: String,
         mimeType: String,
@@ -190,7 +284,7 @@ class NineToolsStorage(private val context: Context) {
     suspend fun saveBytesToNineTools(
         bytes: ByteArray,
         category: StorageCategory,
-        subfolder: String,
+        subfolder: String = "",
         baseName: String,
         extension: String,
         mimeType: String
@@ -207,14 +301,14 @@ class NineToolsStorage(private val context: Context) {
     fun createAppOutputDirectory(category: StorageCategory, subfolder: String, bundleName: String): File {
         val dir = File(
             context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: context.filesDir,
-            "Nine Tools/${category.folderName}/$subfolder/${bundleName}_${FormatUtils.formatTimestampForFile()}"
+            "Nine Tools/${category.folderName}/${bundleName}_${FormatUtils.formatTimestampForFile()}"
         )
         dir.mkdirs()
         return dir
     }
 
     private fun mediaRootFolder(category: StorageCategory): String = when (category) {
-        StorageCategory.PICTURES -> Environment.DIRECTORY_PICTURES
+        StorageCategory.IMAGES -> Environment.DIRECTORY_PICTURES
         StorageCategory.VIDEOS -> Environment.DIRECTORY_MOVIES
         StorageCategory.MUSIC -> Environment.DIRECTORY_MUSIC
         StorageCategory.APK, StorageCategory.PDF -> Environment.DIRECTORY_DOCUMENTS
@@ -222,15 +316,14 @@ class NineToolsStorage(private val context: Context) {
 
     private fun trySaveViaMediaStore(
         category: StorageCategory,
-        subfolder: String,
         fileName: String,
         mimeType: String,
         writeBlock: (OutputStream) -> Unit
     ): Uri? {
         val cr = context.contentResolver
-        val relPath = "${mediaRootFolder(category)}/Nine Tools/${category.folderName}/$subfolder"
+        val relPath = "${mediaRootFolder(category)}/Nine Tools/${category.folderName}"
         val collection = when (category) {
-            StorageCategory.PICTURES -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            StorageCategory.IMAGES -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             StorageCategory.VIDEOS -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             StorageCategory.MUSIC -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             StorageCategory.APK, StorageCategory.PDF -> MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)

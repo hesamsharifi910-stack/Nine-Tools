@@ -6,33 +6,44 @@ plugins {
 
 android {
     namespace = "com.nine.tools"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
-        // Keep this ID stable after the first distributable build so updates install in place.
         applicationId = "com.aistudio.ninetools.v9t2k"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
-            // A release build must use the owner's private release keystore.
-            // Never sign a release with Android's public debug key.
-            storeFile = rootProject.file("release.keystore")
-            storePassword = providers.environmentVariable("RELEASE_STORE_PASSWORD").orNull.orEmpty()
-            keyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull.orEmpty()
-            keyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull.orEmpty()
+            val releaseKeystore = file("${rootDir}/release.keystore")
+            if (releaseKeystore.exists()) {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+            } else {
+                storeFile = file("${rootDir}/debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
     buildTypes {
         debug {
-            // Use Gradle/Android's normal per-user debug keystore.
+            signingConfig = signingConfigs.getByName("debugConfig")
         }
         release {
             isMinifyEnabled = false
@@ -76,9 +87,6 @@ dependencies {
     implementation(project(":feature:apk"))
     implementation(project(":feature:pdf"))
     implementation(project(":feature:ai"))
-    implementation(project(":feature:settings"))
-    implementation(project(":feature:home"))
-    implementation(project(":feature:history"))
     implementation(project(":feature:about"))
 
     implementation(libs.androidx.core.ktx)

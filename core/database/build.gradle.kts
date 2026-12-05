@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.nine.tools.core.database"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 33

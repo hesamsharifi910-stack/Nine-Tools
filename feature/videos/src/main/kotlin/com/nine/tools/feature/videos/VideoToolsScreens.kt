@@ -76,6 +76,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.nine.tools.core.ai.AiPromptTemplates
 import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.AppError
 import com.nine.tools.core.common.FormatUtils
@@ -101,6 +102,7 @@ import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.OutputResultCard
 import com.nine.tools.core.ui.components.PrimaryStudioButton
 import com.nine.tools.core.ui.components.ProcessingProgressCard
+import com.nine.tools.core.ui.components.QualityPresetSelector
 import com.nine.tools.core.ui.theme.JetBrainsMonoFontFamily
 import com.nine.tools.core.ui.theme.NinePalette
 import kotlinx.coroutines.Dispatchers
@@ -113,8 +115,23 @@ import kotlin.math.roundToInt
 
 private enum class VideoFormatOption(val label: String, val videoMime: String, val audioMime: String, val ext: String, val fileMime: String) {
     MP4_H264("MP4 (H.264/AAC)", MimeTypes.VIDEO_H264, MimeTypes.AUDIO_AAC, "mp4", "video/mp4"),
+    MKV_H264("MKV (H.264/AAC)", MimeTypes.VIDEO_H264, MimeTypes.AUDIO_AAC, "mkv", "video/x-matroska"),
     MP4_HEVC("MP4 (H.265/HEVC)", MimeTypes.VIDEO_H265, MimeTypes.AUDIO_AAC, "mp4", "video/mp4"),
     WEBM_VP9("WebM (VP9/Opus)", MimeTypes.VIDEO_VP9, MimeTypes.AUDIO_OPUS, "webm", "video/webm")
+}
+
+private fun QualityPreset.videoBitrateBps(): Int = when (this) {
+    QualityPreset.LOW -> 2_200_000
+    QualityPreset.MEDIUM -> 5_000_000
+    QualityPreset.HIGH -> 10_000_000
+    QualityPreset.ORIGINAL -> 18_000_000
+}
+
+private fun QualityPreset.audioBitrateKbps(): Float = when (this) {
+    QualityPreset.LOW -> 96f
+    QualityPreset.MEDIUM -> 160f
+    QualityPreset.HIGH -> 256f
+    QualityPreset.ORIGINAL -> 320f
 }
 
 @Composable
@@ -133,6 +150,7 @@ fun VideoConverterScreen(
     var fileSize by remember { mutableStateOf(0L) }
     var videoInfo by remember { mutableStateOf<VideoFileInfo?>(null) }
     var selectedFmt by remember { mutableStateOf(VideoFormatOption.MP4_H264) }
+    var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var targetHeight by remember { mutableStateOf<Int?>(null) }
     var targetFps by remember { mutableStateOf<Int?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -184,14 +202,22 @@ fun VideoConverterScreen(
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VideoFormatOption.entries.forEach { fmt ->
-                        val supported = media3.isEncoderSupported(fmt.videoMime)
-                        FilterChip(
-                            selected = selectedFmt == fmt,
-                            onClick = { selectedFmt = fmt },
-                            label = { Text(if (supported) fmt.label else "${fmt.label} (N/A)") }
-                        )
+                        val supported = media3.isEncoderSupported(fmt.videoMime) &&
+                            (fmt != VideoFormatOption.WEBM_VP9 || media3.isEncoderSupported(MimeTypes.AUDIO_OPUS))
+                        if (supported) {
+                            FilterChip(
+                                selected = selectedFmt == fmt,
+                                onClick = { selectedFmt = fmt },
+                                label = { Text(fmt.label) }
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                QualityPresetSelector(
+                    selected = qualityPreset,
+                    onSelect = { qualityPreset = it }
+                )
                 Spacer(Modifier.height(10.dp))
                 Text(tr(lang, "رزولوشن خروجی", "Output Resolution"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
@@ -213,7 +239,7 @@ fun VideoConverterScreen(
 
         item {
             PrimaryStudioButton(
-                text = tr(lang, "تبدیل واقعی و ذخیره ویدئو", "Convert & Save Video"),
+                text = tr(lang, "تبدیل و ذخیره ویدئو", "Convert & Save Video"),
                 icon = Icons.Filled.SwapHoriz,
                 enabled = selectedUri != null && opState !is OperationState.Processing,
                 testTag = "run_video_convert_button"
@@ -226,18 +252,35 @@ fun VideoConverterScreen(
                 activeJob = scope.launch {
                     val opId = OperationManager.start("تبدیل فرمت ویدئو", "Converting Video", coroutineContext[Job])
                     val tempOut = storage.createTempWorkFile("vid_conv_", selectedFmt.ext)
+                    val tempMp4 = if (selectedFmt == VideoFormatOption.MKV_H264) storage.createTempWorkFile("vid_mkv_tmp_", "mp4") else null
                     opState = OperationState.Processing(0.05f, "شروع تبدیل ویدئو...", "Transcoding video...")
                     try {
-                        media3.transcodeVideo(
-                            inputUri = uri,
-                            outputFile = tempOut,
-                            videoMimeType = selectedFmt.videoMime,
-                            audioMimeType = selectedFmt.audioMime,
-                            targetHeight = targetHeight,
-                            targetFrameRate = targetFps
-                        ) { p ->
-                            OperationManager.updateProgress(opId, p)
-                            opState = OperationState.Processing(p, "در حال پردازش ویدئو...", "Transcoding ${(p * 100).roundToInt()}%...")
+                        val bitrateBps = qualityPreset.videoBitrateBps()
+                        if (selectedFmt == VideoFormatOption.MKV_H264 && tempMp4 != null) {
+                            media3.transcodeVideoToMkv(
+                                inputUri = uri,
+                                outputFile = tempOut,
+                                tempMp4File = tempMp4,
+                                targetHeight = targetHeight,
+                                targetFrameRate = targetFps,
+                                targetBitrateBps = bitrateBps
+                            ) { p ->
+                                OperationManager.updateProgress(opId, p)
+                                opState = OperationState.Processing(p, "ساخت فایل MKV...", "Building MKV ${(p * 100).roundToInt()}%...")
+                            }
+                        } else {
+                            media3.transcodeVideo(
+                                inputUri = uri,
+                                outputFile = tempOut,
+                                videoMimeType = selectedFmt.videoMime,
+                                audioMimeType = selectedFmt.audioMime,
+                                targetHeight = targetHeight,
+                                targetFrameRate = targetFps,
+                                targetBitrateBps = bitrateBps
+                            ) { p ->
+                                OperationManager.updateProgress(opId, p)
+                                opState = OperationState.Processing(p, "در حال پردازش ویدئو...", "Transcoding ${(p * 100).roundToInt()}%...")
+                            }
                         }
                         val saved = storage.saveFileToNineTools(
                             tempOut, StorageCategory.VIDEOS, "convert",
@@ -252,6 +295,7 @@ fun VideoConverterScreen(
                         opState = OperationState.Error(t.toAppError())
                     } finally {
                         tempOut.delete()
+                        tempMp4?.delete()
                         OperationManager.finish(opId)
                     }
                 }
@@ -286,7 +330,8 @@ fun VideoToAudioScreen(
     var fileName by remember { mutableStateOf("") }
     var info by remember { mutableStateOf<VideoFileInfo?>(null) }
     var audioFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
-    var bitrateKbps by remember { mutableFloatStateOf(192f) }
+    var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
+    var bitrateKbps by remember { mutableFloatStateOf(qualityPreset.audioBitrateKbps()) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -296,6 +341,10 @@ fun VideoToAudioScreen(
             opState = OperationState.Idle
             scope.launch(Dispatchers.IO) { info = runCatching { media3.inspectVideo(uri) }.getOrNull() }
         }
+    }
+
+    val supportedAudioFormats = remember {
+        AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
     }
 
     LazyColumn(
@@ -329,14 +378,22 @@ fun VideoToAudioScreen(
                 Text(tr(lang, "فرمت صوتی خروجی", "Output Audio Format"), style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(AudioOutputFormat.M4A, AudioOutputFormat.WAV, AudioOutputFormat.OGG).forEach { fmt ->
+                    supportedAudioFormats.forEach { fmt ->
                         FilterChip(selected = audioFormat == fmt, onClick = { audioFormat = fmt }, label = { Text(fmt.label) })
                     }
                 }
-                if (audioFormat != AudioOutputFormat.WAV) {
+                if (audioFormat != AudioOutputFormat.WAV && audioFormat != AudioOutputFormat.FLAC) {
+                    Spacer(Modifier.height(10.dp))
+                    QualityPresetSelector(
+                        selected = qualityPreset,
+                        onSelect = {
+                            qualityPreset = it
+                            bitrateKbps = it.audioBitrateKbps()
+                        }
+                    )
                     Spacer(Modifier.height(8.dp))
                     Text("Bitrate: ${bitrateKbps.roundToInt()} kbps", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = bitrateKbps, onValueChange = { bitrateKbps = it }, valueRange = 96f..320f)
+                    Slider(value = bitrateKbps, onValueChange = { bitrateKbps = it }, valueRange = 64f..320f)
                 }
             }
         }
@@ -359,10 +416,17 @@ fun VideoToAudioScreen(
                                 opState = OperationState.Processing(p, "در حال استخراج M4A...", "Extracting ${(p * 100).roundToInt()}%...")
                             }
                         } else {
-                            pcmEngine.decodeToPcmFile(uri, tempPcm) { p ->
+                            val targetRate = if (audioFormat == AudioOutputFormat.OGG) 48000 else 44100
+                            pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = targetRate) { p ->
                                 opState = OperationState.Processing(p * 0.6f, "رمزگشایی صدا...", "Decoding audio...")
                             }
-                            pcmEngine.encodePcmToFormat(tempPcm, tempAudio, audioFormat, bitrateBps = bitrateKbps.roundToInt() * 1000) { p ->
+                            pcmEngine.encodePcmToFormat(
+                                pcmFile = tempPcm,
+                                outFile = tempAudio,
+                                outputFormat = audioFormat,
+                                sampleRate = targetRate,
+                                bitrateBps = bitrateKbps.roundToInt() * 1000
+                            ) { p ->
                                 opState = OperationState.Processing(0.6f + p * 0.4f, "ساخت فایل ${audioFormat.ext.uppercase()}...", "Encoding ${audioFormat.ext.uppercase()}...")
                             }
                         }
@@ -917,22 +981,19 @@ fun AiVideoSubtitleScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = tr(
-                        lang,
-                        "این ابزار برای ویدئوهای حداکثر ۶۰ ثانیه طراحی شده است. صدای ویدئو با اجازه شما به Gemini API ارسال می‌شود.",
-                        "Strictly limited to videos ≤ 60 seconds. Extracted audio is uploaded to Gemini API with your consent."
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (!hasKey) {
+        if (!hasKey) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.VpnKey, contentDescription = null, tint = NinePalette.AmberAccent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = tr(lang, "برای تولید زیرنویس هوشمند کلید Gemini را وارد کنید.", "Enter your Gemini API key to generate AI subtitles."),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = onOpenAiGuide, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Filled.VpnKey, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
                         Text(tr(lang, "تنظیم کلید Gemini API", "Configure Gemini API Key"))
                     }
                 }
@@ -985,7 +1046,7 @@ fun AiVideoSubtitleScreen(
                                 media3.extractAudioOnly(uri, tempAudio) {}
                                 val audioBytes = tempAudio.readBytes()
                                 opState = OperationState.Processing(0.6f, "تولید زیرنویس با Gemini...", "Transcribing & timing cues...")
-                                val prompt = "Listen to this audio clip (under 60 seconds). Automatically detect the spoken language and produce accurate timed subtitles in $targetSubLang in strict SRT format ONLY (no markdown fences, no commentary). Format each cue cleanly with sequential index, HH:MM:SS,mmm --> HH:MM:SS,mmm, and concise subtitle text."
+                                val prompt = AiPromptTemplates.videoSubtitleInstruction(targetSubLang)
                                 val res = aiServiceManager.generateText(prompt, listOf("audio/mp4" to audioBytes))
                                 res.fold(
                                     onSuccess = { srtRaw ->

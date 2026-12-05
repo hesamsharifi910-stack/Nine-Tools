@@ -16,10 +16,14 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLException
 
 enum class AiConnectionStatus {
     NOT_CONFIGURED,
@@ -283,6 +287,8 @@ class AiServiceManager(
         )
     }
 
+    private val testEpoch = AtomicLong(0L)
+
     fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
@@ -291,25 +297,35 @@ class AiServiceManager(
     }
 
     fun validateKeyFormat(key: String): Boolean {
-        val trimmed = key.trim()
-        return trimmed.length >= 20 && !trimmed.contains(" ")
+        val cleaned = SecureApiKeyStore.sanitizeKey(key)
+        return cleaned.length >= 20
     }
 
-    suspend fun saveAndTestKey(rawKey: String): Result<List<String>> {
-        val trimmed = rawKey.trim()
-        if (!validateKeyFormat(trimmed)) {
+    suspend fun saveAndTestKey(rawKey: String): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleaned = SecureApiKeyStore.sanitizeKey(rawKey)
+        if (!validateKeyFormat(cleaned)) {
             _status.value = _status.value.copy(
                 status = AiConnectionStatus.ERROR,
-                statusMessageFa = "فرمت کلید API نامعتبر است.",
-                statusMessageEn = "Invalid API key format."
+                statusMessageFa = "فرمت کلید API نامعتبر است (حداقل ۲۰ کاراکتر بدون فاصله).",
+                statusMessageEn = "Invalid API key format (at least 20 valid characters)."
             )
-            return Result.failure(IllegalArgumentException("Invalid API key format"))
+            return@withContext Result.failure(IllegalArgumentException("Invalid API key format"))
         }
-        keyStore.saveApiKey(trimmed)
-        return testSavedKey()
+        try {
+            keyStore.saveApiKey(cleaned)
+        } catch (t: Throwable) {
+            _status.value = _status.value.copy(
+                status = AiConnectionStatus.ERROR,
+                statusMessageFa = "خطا در ذخیره‌سازی امن کلید: ${t.localizedMessage ?: t.javaClass.simpleName}",
+                statusMessageEn = "Failed to save key securely: ${t.localizedMessage ?: t.javaClass.simpleName}"
+            )
+            return@withContext Result.failure(t)
+        }
+        testSavedKey()
     }
 
     fun deleteKey() {
+        testEpoch.incrementAndGet()
         keyStore.deleteApiKey()
         _status.value = AiStatusSnapshot(
             status = AiConnectionStatus.NOT_CONFIGURED,
@@ -320,7 +336,8 @@ class AiServiceManager(
     }
 
     suspend fun testSavedKey(): Result<List<String>> = withContext(Dispatchers.IO) {
-        val apiKey = keyStore.loadKey()
+        val epoch = testEpoch.incrementAndGet()
+        val apiKey = keyStore.loadKey()?.let { SecureApiKeyStore.sanitizeKey(it) }
         if (apiKey.isNullOrBlank()) {
             _status.value = _status.value.copy(
                 status = AiConnectionStatus.NOT_CONFIGURED,
@@ -328,14 +345,6 @@ class AiServiceManager(
                 statusMessageEn = "No API key configured"
             )
             return@withContext Result.failure(IllegalStateException("Missing API key"))
-        }
-        if (!isNetworkAvailable()) {
-            _status.value = _status.value.copy(
-                status = AiConnectionStatus.ERROR,
-                statusMessageFa = "اتصال اینترنت برقرار نیست",
-                statusMessageEn = "No internet connection"
-            )
-            return@withContext Result.failure(UnknownHostException("No internet connection"))
         }
 
         _status.value = _status.value.copy(
@@ -345,7 +354,15 @@ class AiServiceManager(
         )
 
         try {
-            val names = fetchGenerateContentModels(apiKey)
+            var names = fetchGenerateContentModels(apiKey)
+            if (names.isEmpty()) {
+                // Fallback: verify live generateContent works directly even if /models returned empty
+                verifyMinimalGeneratePing(apiKey)
+                names = listOf("gemini-2.5-flash", "gemini-2.5-flash-image")
+            }
+            if (epoch != testEpoch.get()) {
+                return@withContext Result.success(names)
+            }
             val currentConfig = _status.value.config
             val bestText = GeminiModelCatalogFilter.pickBestTextModel(names, currentConfig.textVisionModel)
             val bestImage = GeminiModelCatalogFilter.pickBestImageModel(names, currentConfig.imageEditModel)
@@ -367,55 +384,79 @@ class AiServiceManager(
             )
             Result.success(names)
         } catch (t: Throwable) {
-            val mapped = mapThrowableToMessages(t)
-            _status.value = _status.value.copy(
-                status = AiConnectionStatus.ERROR,
-                statusMessageFa = mapped.first,
-                statusMessageEn = mapped.second
-            )
+            if (epoch == testEpoch.get()) {
+                val mapped = mapThrowableToMessages(t)
+                _status.value = _status.value.copy(
+                    status = AiConnectionStatus.ERROR,
+                    statusMessageFa = mapped.first,
+                    statusMessageEn = mapped.second
+                )
+            }
             Result.failure(t)
         }
     }
 
     private fun fetchGenerateContentModels(apiKey: String): List<String> {
-        val url = URL("${_status.value.config.baseUrl}/models")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            setRequestProperty("x-goog-api-key", apiKey)
-            setRequestProperty("Accept", "application/json")
-        }
-        val code = conn.responseCode
-        val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-        conn.disconnect()
-
-        if (code !in 200..299) {
-            val (_, msgEn) = parseApiErrorMessage(code, body)
-            throw GeminiHttpException(code, msgEn)
-        }
-
-        val json = JSONObject(body)
-        val modelsArr = json.optJSONArray("models") ?: JSONArray()
+        val cleanKey = SecureApiKeyStore.sanitizeKey(apiKey)
         val rawNames = mutableListOf<String>()
-        for (i in 0 until modelsArr.length()) {
-            val m = modelsArr.optJSONObject(i) ?: continue
-            val fullName = m.optString("name").removePrefix("models/")
-            val methods = m.optJSONArray("supportedGenerationMethods")
-            var supportsGenerate = false
-            if (methods != null) {
-                for (j in 0 until methods.length()) {
-                    if (methods.optString(j) == "generateContent") {
-                        supportsGenerate = true
-                        break
-                    }
+        var pageToken: String? = null
+        var pages = 0
+
+        do {
+            val query = buildString {
+                append("?pageSize=200")
+                if (!pageToken.isNullOrBlank()) {
+                    append("&pageToken=").append(URLEncoder.encode(pageToken, "UTF-8"))
                 }
             }
-            if (fullName.isNotBlank() && supportsGenerate) {
-                rawNames.add(fullName)
+            val url = URL("${_status.value.config.baseUrl}/models$query")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("x-goog-api-key", cleanKey)
+                setRequestProperty("Accept", "application/json")
             }
-        }
+            val code = conn.responseCode
+            val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+            conn.disconnect()
+
+            if (code !in 200..299) {
+                val (msgFa, msgEn) = parseApiErrorMessage(code, body)
+                throw GeminiHttpException(code, msgEn, msgFa)
+            }
+
+            val json = JSONObject(body)
+            val modelsArr = json.optJSONArray("models") ?: JSONArray()
+            for (i in 0 until modelsArr.length()) {
+                val m = modelsArr.optJSONObject(i) ?: continue
+                val fullName = m.optString("name").removePrefix("models/")
+                val methods = m.optJSONArray("supportedGenerationMethods")
+                var supportsGenerate = false
+                if (methods != null) {
+                    for (j in 0 until methods.length()) {
+                        if (methods.optString(j) == "generateContent") {
+                            supportsGenerate = true
+                            break
+                        }
+                    }
+                }
+                if (fullName.isNotBlank() && supportsGenerate) {
+                    rawNames.add(fullName)
+                }
+            }
+            pageToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+            pages++
+        } while (pageToken != null && pages < 5)
+
         return GeminiModelCatalogFilter.filterGenerateContentModels(rawNames)
+    }
+
+    private fun verifyMinimalGeneratePing(apiKey: String) {
+        val payload = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "OK")))))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 4))
+        postGenerateContent("gemini-2.5-flash", apiKey, payload)
     }
 
     private fun ensureModelsLoadedSync(apiKey: String) {
@@ -449,15 +490,10 @@ class AiServiceManager(
         inlineParts: List<Pair<String, ByteArray>> = emptyList(),
         modelOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        val apiKey = keyStore.loadKey()
-        if (apiKey == null) {
+        val apiKey = keyStore.loadKey()?.let { SecureApiKeyStore.sanitizeKey(it) }
+        if (apiKey.isNullOrBlank()) {
             syncStatusFromCallError(MissingApiKeyException())
             return@withContext Result.failure(MissingApiKeyException())
-        }
-        if (!isNetworkAvailable()) {
-            val netErr = UnknownHostException("No internet connection")
-            syncStatusFromCallError(netErr)
-            return@withContext Result.failure(netErr)
         }
 
         val totalBytes = inlineParts.sumOf { it.second.size }
@@ -527,15 +563,10 @@ class AiServiceManager(
         inlineImages: List<Pair<String, ByteArray>>,
         modelOverride: String? = null
     ): Result<AiGeneratedImageResult> = withContext(Dispatchers.IO) {
-        val apiKey = keyStore.loadKey()
-        if (apiKey == null) {
+        val apiKey = keyStore.loadKey()?.let { SecureApiKeyStore.sanitizeKey(it) }
+        if (apiKey.isNullOrBlank()) {
             syncStatusFromCallError(MissingApiKeyException())
             return@withContext Result.failure(MissingApiKeyException())
-        }
-        if (!isNetworkAvailable()) {
-            val netErr = UnknownHostException("No internet connection")
-            syncStatusFromCallError(netErr)
-            return@withContext Result.failure(netErr)
         }
 
         val totalBytes = inlineImages.sumOf { it.second.size }
@@ -748,6 +779,7 @@ class AiServiceManager(
     }
 
     private fun postGenerateContent(model: String, apiKey: String, payload: JSONObject): JSONObject {
+        val cleanKey = SecureApiKeyStore.sanitizeKey(apiKey)
         val cleanModel = model.removePrefix("models/")
         val url = URL("${_status.value.config.baseUrl}/models/$cleanModel:generateContent")
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -756,7 +788,7 @@ class AiServiceManager(
             connectTimeout = 20_000
             readTimeout = 90_000
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("x-goog-api-key", apiKey)
+            setRequestProperty("x-goog-api-key", cleanKey)
         }
         OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
             writer.write(payload.toString())
@@ -767,8 +799,8 @@ class AiServiceManager(
         conn.disconnect()
 
         if (code !in 200..299) {
-            val (_, msgEn) = parseApiErrorMessage(code, body)
-            throw GeminiHttpException(code, msgEn)
+            val (msgFa, msgEn) = parseApiErrorMessage(code, body)
+            throw GeminiHttpException(code, msgEn, msgFa)
         }
         return JSONObject(body)
     }
@@ -798,13 +830,21 @@ class AiServiceManager(
             JSONObject(body).optJSONObject("error")?.optString("message")
         }.getOrNull().orEmpty()
 
+        if (serverMsg.contains("location is not supported", ignoreCase = true)) {
+            return "موقعیت جغرافیایی یا IP شما توسط Google Gemini پشتیبانی نمی‌شود (لطفاً VPN را روشن کنید)." to
+                "User location is not supported for Gemini API (enable a supported VPN)."
+        }
+
         return when (code) {
-            400 -> if (serverMsg.contains("API key", ignoreCase = true)) {
-                "کلید API نامعتبر است." to "Invalid API key."
+            400 -> if (serverMsg.contains("API key", ignoreCase = true) || serverMsg.contains("API_KEY_INVALID", ignoreCase = true)) {
+                "کلید API نامعتبر است. کلید خود را بررسی کنید." to "Invalid API key. Check your key."
             } else {
                 "درخواست نامعتبر (400): $serverMsg" to "Bad request (400): $serverMsg"
             }
-            401, 403 -> "کلید API نامعتبر است یا دسترسی ندارد." to "API key is invalid or unauthorized."
+            401, 403 -> {
+                val detail = if (serverMsg.isNotBlank()) " ($serverMsg)" else ""
+                "کلید API نامعتبر است یا دسترسی ندارد$detail." to "API key is invalid or unauthorized$detail."
+            }
             404 -> "مدل انتخاب‌شده در دسترس نیست (404): $serverMsg" to "Selected model unavailable (404): $serverMsg"
             413 -> "حجم فایل ارسالی بیش از حد مجاز است." to "Uploaded file exceeds size limit."
             429 -> "محدودیت درخواست یا پایان سهمیه API (429)." to "Rate limit or API quota exceeded (429)."
@@ -818,14 +858,21 @@ class AiServiceManager(
             "کلید API تنظیم نشده است. ابتدا کلید خود را در بخش AI وارد کنید." to
                 "API key not configured. Enter your key in the AI screen first."
         is UnknownHostException ->
-            "عدم اتصال به اینترنت یا خطای DNS." to "No internet connection or DNS failure."
+            "عدم اتصال به سرور Google Gemini یا خطای DNS (اینترنت/VPN را بررسی کنید)." to
+                "Cannot reach Google Gemini server or DNS failure (check internet/VPN)."
+        is ConnectException ->
+            "اتصال به سرور Google Gemini برقرار نشد." to "Failed to connect to Google Gemini server."
+        is SSLException ->
+            "خطای امنیتی SSL در اتصال به Google Gemini (ساعت دستگاه یا VPN را بررسی کنید)." to
+                "SSL handshake error reaching Google Gemini (check device time or VPN)."
         is SocketTimeoutException ->
             "زمان انتظار پاسخ سرور به پایان رسید." to "Request timed out while waiting for AI response."
         is PayloadTooLargeException ->
             "حجم فایل بیش از سقف مجاز (۱۸ مگابایت) است." to "File size exceeds 18 MB upload limit."
         is GeminiHttpException -> {
-            if (t.message.orEmpty().isNotBlank()) {
-                (t.message ?: "خطای API (${t.code})") to (t.message ?: "API error (${t.code})")
+            if (t.messageFa.isNotBlank() || t.message.orEmpty().isNotBlank()) {
+                (t.messageFa.ifBlank { t.message ?: "خطای API (${t.code})" }) to
+                    (t.message ?: "API error (${t.code})")
             } else {
                 parseApiErrorMessage(t.code, "")
             }
@@ -843,4 +890,8 @@ class AiServiceManager(
 
 class MissingApiKeyException : Exception("API key is not configured")
 class PayloadTooLargeException : Exception("Payload exceeds 18MB limit")
-class GeminiHttpException(val code: Int, message: String) : Exception(message)
+class GeminiHttpException(
+    val code: Int,
+    message: String,
+    val messageFa: String = message
+) : Exception(message)

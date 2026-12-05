@@ -54,7 +54,7 @@ fun AboutScreen(
     Column(modifier = modifier.fillMaxSize()) {
         ToolPageHeader(
             title = tr(lang, "درباره Nine Tools", "About Nine Tools"),
-            subtitle = "Nine Tools v1.3 • NINE",
+            subtitle = "Nine Tools v1.5 • NINE",
             onBack = onBack
         )
 
@@ -83,8 +83,8 @@ fun AboutScreen(
                         Text(
                             text = tr(
                                 lang,
-                                "برنامه Nine Tools ساخته شده با ❤️ برای شما دوستان!\n\nنسخه برنامه: v1.3\n\nNine Tools یکی از پروژه‌های NINE است.",
-                                "Nine Tools is made with ❤️ for you!\n\nApp Version: v1.3\n\nNine Tools is one of the projects by NINE."
+                                "برنامه Nine Tools ساخته شده با ❤️ برای شما دوستان!\n\nنسخه برنامه: v1.5\n\nNine Tools یکی از پروژه‌های NINE است.",
+                                "Nine Tools is made with ❤️ for you!\n\nApp Version: v1.5\n\nNine Tools is one of the projects by NINE."
                             ),
                             style = MaterialTheme.typography.bodyLarge
                         )
@@ -199,7 +199,7 @@ Once verification succeeds, all AI features become available. Availability depen
                             onClick = {
                                 val intent = Intent(Intent.ACTION_SENDTO).apply {
                                     data = Uri.parse("mailto:hesammeli26@gmail.com")
-                                    putExtra(Intent.EXTRA_SUBJECT, "Nine Tools v1.3 Feedback")
+                                    putExtra(Intent.EXTRA_SUBJECT, "Nine Tools v1.5 Feedback")
                                 }
                                 runCatching { context.startActivity(intent) }
                             },

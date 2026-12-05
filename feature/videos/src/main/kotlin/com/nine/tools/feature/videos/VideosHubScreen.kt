@@ -18,6 +18,8 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ fun VideosFeatureRoot(
     aiServiceManager: AiServiceManager,
     defaultQuality: QualityPreset,
     onOpenAiGuide: () -> Unit,
+    onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -70,6 +73,13 @@ fun VideosFeatureRoot(
     val media3 = remember(context) { Media3Pipeline(context) }
     val pcmEngine = remember(context) { AudioPcmEngine(context) }
     var activeTool by remember { mutableStateOf<VideoToolRoute?>(null) }
+
+    LaunchedEffect(activeTool) {
+        onToolActiveChange(activeTool != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onToolActiveChange(false) }
+    }
 
     BackHandler(enabled = activeTool != null) {
         activeTool = null

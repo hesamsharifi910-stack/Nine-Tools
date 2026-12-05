@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
@@ -63,13 +65,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -100,6 +105,9 @@ import com.nine.tools.core.ui.components.QualityPresetSelector
 import com.nine.tools.core.ui.theme.JetBrainsMonoFontFamily
 import com.nine.tools.core.ui.theme.NinePalette
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 @Composable
@@ -528,9 +536,227 @@ fun ImageCompressorScreen(
 private enum class CropAspect(val label: String, val ratio: Float?) {
     FREE("Free", null),
     SQUARE("1:1", 1f),
+    THREE_FOUR("3:4", 3f / 4f),
     FOUR_THREE("4:3", 4f / 3f),
     THREE_TWO("3:2", 3f / 2f),
     SIXTEEN_NINE("16:9", 16f / 9f)
+}
+
+private enum class CropDragHandle {
+    NONE,
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT,
+    LEFT_EDGE,
+    RIGHT_EDGE,
+    TOP_EDGE,
+    BOTTOM_EDGE,
+    MOVE
+}
+
+private data class NormCropRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
+private fun fitCropRectForAspect(targetRatio: Float?, imgAspect: Float): NormCropRect {
+    if (targetRatio == null || imgAspect <= 0f) {
+        return NormCropRect(0.06f, 0.06f, 0.94f, 0.94f)
+    }
+    val normRatio = targetRatio / imgAspect
+    var w = 0.86f
+    var h = w / normRatio
+    if (h > 0.86f) {
+        h = 0.86f
+        w = (h * normRatio).coerceIn(0.14f, 0.86f)
+    }
+    val left = (0.5f - w / 2f).coerceIn(0f, 1f - w)
+    val top = (0.5f - h / 2f).coerceIn(0f, 1f - h)
+    return NormCropRect(left, top, left + w, top + h)
+}
+
+private fun hitTestCropHandle(
+    pos: Offset,
+    leftPx: Float,
+    topPx: Float,
+    rightPx: Float,
+    bottomPx: Float,
+    cornerHitPx: Float,
+    edgeHitPx: Float
+): CropDragHandle {
+    val corners = listOf(
+        CropDragHandle.TOP_LEFT to Offset(leftPx, topPx),
+        CropDragHandle.TOP_RIGHT to Offset(rightPx, topPx),
+        CropDragHandle.BOTTOM_LEFT to Offset(leftPx, bottomPx),
+        CropDragHandle.BOTTOM_RIGHT to Offset(rightPx, bottomPx)
+    )
+    val nearestCorner = corners.minByOrNull { (_, c) ->
+        kotlin.math.hypot(pos.x - c.x, pos.y - c.y)
+    }
+    if (nearestCorner != null) {
+        val dist = kotlin.math.hypot(pos.x - nearestCorner.second.x, pos.y - nearestCorner.second.y)
+        if (dist <= cornerHitPx) return nearestCorner.first
+    }
+
+    val nearLeft = abs(pos.x - leftPx) <= edgeHitPx && pos.y in (topPx - edgeHitPx)..(bottomPx + edgeHitPx)
+    val nearRight = abs(pos.x - rightPx) <= edgeHitPx && pos.y in (topPx - edgeHitPx)..(bottomPx + edgeHitPx)
+    val nearTop = abs(pos.y - topPx) <= edgeHitPx && pos.x in (leftPx - edgeHitPx)..(rightPx + edgeHitPx)
+    val nearBottom = abs(pos.y - bottomPx) <= edgeHitPx && pos.x in (leftPx - edgeHitPx)..(rightPx + edgeHitPx)
+
+    return when {
+        nearLeft && nearTop -> CropDragHandle.TOP_LEFT
+        nearRight && nearTop -> CropDragHandle.TOP_RIGHT
+        nearLeft && nearBottom -> CropDragHandle.BOTTOM_LEFT
+        nearRight && nearBottom -> CropDragHandle.BOTTOM_RIGHT
+        nearLeft -> CropDragHandle.LEFT_EDGE
+        nearRight -> CropDragHandle.RIGHT_EDGE
+        nearTop -> CropDragHandle.TOP_EDGE
+        nearBottom -> CropDragHandle.BOTTOM_EDGE
+        pos.x in leftPx..rightPx && pos.y in topPx..bottomPx -> CropDragHandle.MOVE
+        else -> CropDragHandle.NONE
+    }
+}
+
+private fun applyCropDrag(
+    cur: NormCropRect,
+    handle: CropDragHandle,
+    dx: Float,
+    dy: Float,
+    targetRatio: Float?,
+    imgAspect: Float
+): NormCropRect {
+    if (handle == CropDragHandle.NONE) return cur
+    val minFrac = 0.12f
+
+    if (handle == CropDragHandle.MOVE) {
+        val w = cur.right - cur.left
+        val h = cur.bottom - cur.top
+        val newL = (cur.left + dx).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+        val newT = (cur.top + dy).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+        return NormCropRect(newL, newT, newL + w, newT + h)
+    }
+
+    if (targetRatio == null || imgAspect <= 0f) {
+        var l = cur.left
+        var t = cur.top
+        var r = cur.right
+        var b = cur.bottom
+        when (handle) {
+            CropDragHandle.LEFT_EDGE -> l = (l + dx).coerceIn(0f, r - minFrac)
+            CropDragHandle.RIGHT_EDGE -> r = (r + dx).coerceIn(l + minFrac, 1f)
+            CropDragHandle.TOP_EDGE -> t = (t + dy).coerceIn(0f, b - minFrac)
+            CropDragHandle.BOTTOM_EDGE -> b = (b + dy).coerceIn(t + minFrac, 1f)
+            CropDragHandle.TOP_LEFT -> {
+                l = (l + dx).coerceIn(0f, r - minFrac)
+                t = (t + dy).coerceIn(0f, b - minFrac)
+            }
+            CropDragHandle.TOP_RIGHT -> {
+                r = (r + dx).coerceIn(l + minFrac, 1f)
+                t = (t + dy).coerceIn(0f, b - minFrac)
+            }
+            CropDragHandle.BOTTOM_LEFT -> {
+                l = (l + dx).coerceIn(0f, r - minFrac)
+                b = (b + dy).coerceIn(t + minFrac, 1f)
+            }
+            CropDragHandle.BOTTOM_RIGHT -> {
+                r = (r + dx).coerceIn(l + minFrac, 1f)
+                b = (b + dy).coerceIn(t + minFrac, 1f)
+            }
+            else -> Unit
+        }
+        return NormCropRect(l, t, r, b)
+    }
+
+    // Fixed aspect ratio mode (exact 1:1, 3:4, 4:3, 3:2, 16:9 in pixel space)
+    val normRatio = (targetRatio / imgAspect).coerceAtLeast(0.05f)
+    val minW = if (normRatio >= 1f) (minFrac * normRatio).coerceAtMost(0.42f) else minFrac
+    val minH = (minW / normRatio).coerceAtMost(0.42f)
+
+    var l = cur.left
+    var t = cur.top
+    var r = cur.right
+    var b = cur.bottom
+
+    when (handle) {
+        CropDragHandle.BOTTOM_RIGHT -> {
+            val maxW = min(1f - l, (1f - t) * normRatio)
+            val newW = ((r + dx) - l).coerceIn(minW.coerceAtMost(maxW), maxW)
+            r = l + newW
+            b = t + newW / normRatio
+        }
+        CropDragHandle.BOTTOM_LEFT -> {
+            val maxW = min(r, (1f - t) * normRatio)
+            val newW = (r - (l + dx)).coerceIn(minW.coerceAtMost(maxW), maxW)
+            l = r - newW
+            b = t + newW / normRatio
+        }
+        CropDragHandle.TOP_RIGHT -> {
+            val maxW = min(1f - l, b * normRatio)
+            val newW = ((r + dx) - l).coerceIn(minW.coerceAtMost(maxW), maxW)
+            r = l + newW
+            t = b - newW / normRatio
+        }
+        CropDragHandle.TOP_LEFT -> {
+            val maxW = min(r, b * normRatio)
+            val newW = (r - (l + dx)).coerceIn(minW.coerceAtMost(maxW), maxW)
+            l = r - newW
+            t = b - newW / normRatio
+        }
+        CropDragHandle.RIGHT_EDGE -> {
+            val cy = (t + b) / 2f
+            val maxHFromCy = 2f * min(cy, 1f - cy)
+            val maxW = min(1f - l, maxHFromCy * normRatio)
+            val newW = ((r + dx) - l).coerceIn(minW.coerceAtMost(maxW), maxW)
+            val newH = newW / normRatio
+            r = l + newW
+            t = cy - newH / 2f
+            b = cy + newH / 2f
+        }
+        CropDragHandle.LEFT_EDGE -> {
+            val cy = (t + b) / 2f
+            val maxHFromCy = 2f * min(cy, 1f - cy)
+            val maxW = min(r, maxHFromCy * normRatio)
+            val newW = (r - (l + dx)).coerceIn(minW.coerceAtMost(maxW), maxW)
+            val newH = newW / normRatio
+            l = r - newW
+            t = cy - newH / 2f
+            b = cy + newH / 2f
+        }
+        CropDragHandle.BOTTOM_EDGE -> {
+            val cx = (l + r) / 2f
+            val maxWFromCx = 2f * min(cx, 1f - cx)
+            val maxH = min(1f - t, maxWFromCx / normRatio)
+            val newH = ((b + dy) - t).coerceIn(minH.coerceAtMost(maxH), maxH)
+            val newW = newH * normRatio
+            b = t + newH
+            l = cx - newW / 2f
+            r = cx + newW / 2f
+        }
+        CropDragHandle.TOP_EDGE -> {
+            val cx = (l + r) / 2f
+            val maxWFromCx = 2f * min(cx, 1f - cx)
+            val maxH = min(b, maxWFromCx / normRatio)
+            val newH = (b - (t + dy)).coerceIn(minH.coerceAtMost(maxH), maxH)
+            val newW = newH * normRatio
+            t = b - newH
+            l = cx - newW / 2f
+            r = cx + newW / 2f
+        }
+        else -> Unit
+    }
+    val safeL = l.coerceIn(0f, 0.92f)
+    val safeT = t.coerceIn(0f, 0.92f)
+    val safeR = r.coerceIn((safeL + 0.06f).coerceAtMost(1f), 1f)
+    val safeB = b.coerceIn((safeT + 0.06f).coerceAtMost(1f), 1f)
+    return NormCropRect(
+        left = safeL,
+        top = safeT,
+        right = safeR,
+        bottom = safeB
+    )
 }
 
 @Composable
@@ -546,13 +772,12 @@ fun ImageCropperScreen(
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
+    var fullDims by remember { mutableStateOf(0 to 0) }
     var fileName by remember { mutableStateOf("image") }
     var aspect by remember { mutableStateOf(CropAspect.FREE) }
     var rotationDeg by remember { mutableFloatStateOf(0f) }
-    var cropWidthFrac by remember { mutableFloatStateOf(0.82f) }
-    var cropHeightFrac by remember { mutableFloatStateOf(0.82f) }
-    var centerXFrac by remember { mutableFloatStateOf(0.5f) }
-    var centerYFrac by remember { mutableFloatStateOf(0.5f) }
+    var cropRect by remember { mutableStateOf(NormCropRect(0.06f, 0.06f, 0.94f, 0.94f)) }
+    var activeHandle by remember { mutableStateOf(CropDragHandle.NONE) }
     var outputFormat by remember { mutableStateOf(ImageOutputFormat.JPEG) }
     var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
@@ -561,6 +786,8 @@ fun ImageCropperScreen(
         if (uri != null) {
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
+            fullDims = engine.readImageBounds(uri)
+            rotationDeg = 0f
             opState = OperationState.Idle
         }
     }
@@ -569,9 +796,12 @@ fun ImageCropperScreen(
         val uri = selectedUri ?: return@LaunchedEffect
         runCatching {
             val base = engine.decodeSampledBitmap(uri, maxEdge = 1200)
-            previewBmp = if (rotationDeg % 360f != 0f) {
+            val rotated = if (rotationDeg % 360f != 0f) {
                 engine.cropAndRotate(base, 0f, 0f, 1f, 1f, rotationDeg).also { base.recycle() }
             } else base
+            previewBmp = rotated
+            val rotAspect = rotated.width.toFloat() / rotated.height.coerceAtLeast(1)
+            cropRect = fitCropRectForAspect(aspect.ratio, rotAspect)
         }
     }
 
@@ -580,7 +810,7 @@ fun ImageCropperScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
@@ -593,25 +823,47 @@ fun ImageCropperScreen(
                 }
                 OutlinedButton(
                     onClick = { rotationDeg = (rotationDeg + 90f) % 360f },
-                    enabled = selectedUri != null
+                    enabled = selectedUri != null,
+                    modifier = Modifier.testTag("crop_rotate_button")
                 ) {
                     Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text("${rotationDeg.toInt()}°")
+                }
+                if (previewBmp != null) {
+                    OutlinedButton(
+                        onClick = {
+                            val bmp = previewBmp ?: return@OutlinedButton
+                            val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+                            cropRect = fitCropRectForAspect(aspect.ratio, imgR)
+                        },
+                        modifier = Modifier.testTag("crop_reset_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = tr(lang, "بازنشانی کادر", "Reset Crop"))
+                    }
                 }
             }
 
             if (previewBmp != null) {
                 val bmp = previewBmp!!
                 val imgAspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(max = 250.dp)
-                            .aspectRatio(imgAspect.coerceIn(0.6f, 1.9f))
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black)
-                    ) {
+                val latestRect by rememberUpdatedState(cropRect)
+                val latestAspect by rememberUpdatedState(aspect)
+                val latestImgAspect by rememberUpdatedState(imgAspect)
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(265.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val containerRatio = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+                    val fitW = if (imgAspect >= containerRatio) maxWidth else maxHeight * imgAspect
+                    val fitH = if (imgAspect >= containerRatio) maxWidth / imgAspect else maxHeight
+
+                    Box(modifier = Modifier.size(fitW, fitH)) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = null,
@@ -621,37 +873,144 @@ fun ImageCropperScreen(
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(cropWidthFrac, cropHeightFrac) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        val dx = dragAmount.x / size.width
-                                        val dy = dragAmount.y / size.height
-                                        centerXFrac = (centerXFrac + dx).coerceIn(cropWidthFrac / 2f, 1f - cropWidthFrac / 2f)
-                                        centerYFrac = (centerYFrac + dy).coerceIn(cropHeightFrac / 2f, 1f - cropHeightFrac / 2f)
-                                    }
+                                .testTag("samsung_crop_overlay")
+                                .pointerInput(Unit) {
+                                    val cornerHitPx = 34.dp.toPx()
+                                    val edgeHitPx = 26.dp.toPx()
+                                    detectDragGestures(
+                                        onDragStart = { startPos ->
+                                            val r = latestRect
+                                            activeHandle = hitTestCropHandle(
+                                                pos = startPos,
+                                                leftPx = r.left * size.width,
+                                                topPx = r.top * size.height,
+                                                rightPx = r.right * size.width,
+                                                bottomPx = r.bottom * size.height,
+                                                cornerHitPx = cornerHitPx,
+                                                edgeHitPx = edgeHitPx
+                                            )
+                                        },
+                                        onDragEnd = { activeHandle = CropDragHandle.NONE },
+                                        onDragCancel = { activeHandle = CropDragHandle.NONE },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val dx = dragAmount.x / size.width.coerceAtLeast(1)
+                                            val dy = dragAmount.y / size.height.coerceAtLeast(1)
+                                            cropRect = applyCropDrag(
+                                                cur = latestRect,
+                                                handle = activeHandle,
+                                                dx = dx,
+                                                dy = dy,
+                                                targetRatio = latestAspect.ratio,
+                                                imgAspect = latestImgAspect
+                                            )
+                                        }
+                                    )
                                 }
                         ) {
-                            val boxW = size.width * cropWidthFrac
-                            val boxH = size.height * cropHeightFrac
-                            val left = (centerXFrac * size.width - boxW / 2f).coerceIn(0f, size.width - boxW)
-                            val top = (centerYFrac * size.height - boxH / 2f).coerceIn(0f, size.height - boxH)
-                            drawRect(Color.Black.copy(alpha = 0.45f), size = Size(size.width, top))
-                            drawRect(Color.Black.copy(alpha = 0.45f), topLeft = Offset(0f, top + boxH), size = Size(size.width, size.height - top - boxH))
-                            drawRect(Color.Black.copy(alpha = 0.45f), topLeft = Offset(0f, top), size = Size(left, boxH))
-                            drawRect(Color.Black.copy(alpha = 0.45f), topLeft = Offset(left + boxW, top), size = Size(size.width - left - boxW, boxH))
+                            val left = cropRect.left * size.width
+                            val top = cropRect.top * size.height
+                            val right = cropRect.right * size.width
+                            val bottom = cropRect.bottom * size.height
+                            val boxW = (right - left).coerceAtLeast(1f)
+                            val boxH = (bottom - top).coerceAtLeast(1f)
+
+                            // Scrim outside crop window
+                            val scrim = Color.Black.copy(alpha = 0.56f)
+                            drawRect(scrim, size = Size(size.width, top))
+                            drawRect(scrim, topLeft = Offset(0f, bottom), size = Size(size.width, (size.height - bottom).coerceAtLeast(0f)))
+                            drawRect(scrim, topLeft = Offset(0f, top), size = Size(left, boxH))
+                            drawRect(scrim, topLeft = Offset(right, top), size = Size((size.width - right).coerceAtLeast(0f), boxH))
+
+                            // Rule-of-thirds interior lines
+                            val gridColor = Color.White.copy(alpha = 0.40f)
+                            val gridStroke = 0.9.dp.toPx()
+                            drawLine(gridColor, Offset(left + boxW / 3f, top), Offset(left + boxW / 3f, bottom), gridStroke)
+                            drawLine(gridColor, Offset(left + boxW * 2f / 3f, top), Offset(left + boxW * 2f / 3f, bottom), gridStroke)
+                            drawLine(gridColor, Offset(left, top + boxH / 3f), Offset(right, top + boxH / 3f), gridStroke)
+                            drawLine(gridColor, Offset(left, top + boxH * 2f / 3f), Offset(right, top + boxH * 2f / 3f), gridStroke)
+
+                            // Crisp frame border
                             drawRect(
-                                color = NinePalette.CyanAccent,
+                                color = Color.White.copy(alpha = 0.88f),
                                 topLeft = Offset(left, top),
                                 size = Size(boxW, boxH),
-                                style = Stroke(width = 3.dp.toPx())
+                                style = Stroke(width = 1.4.dp.toPx())
                             )
+
+                            // Samsung-style 4 centered edge handle bars
+                            val barLenH = min(boxW * 0.34f, 28.dp.toPx())
+                            val barLenV = min(boxH * 0.34f, 28.dp.toPx())
+                            val barThickness = 4.dp.toPx()
+                            val edgeColor = NinePalette.CyanAccent
+
+                            drawRoundRect(
+                                color = edgeColor,
+                                topLeft = Offset((left + right) / 2f - barLenH / 2f, top - barThickness / 2f),
+                                size = Size(barLenH, barThickness),
+                                cornerRadius = CornerRadius(barThickness / 2f, barThickness / 2f)
+                            )
+                            drawRoundRect(
+                                color = edgeColor,
+                                topLeft = Offset((left + right) / 2f - barLenH / 2f, bottom - barThickness / 2f),
+                                size = Size(barLenH, barThickness),
+                                cornerRadius = CornerRadius(barThickness / 2f, barThickness / 2f)
+                            )
+                            drawRoundRect(
+                                color = edgeColor,
+                                topLeft = Offset(left - barThickness / 2f, (top + bottom) / 2f - barLenV / 2f),
+                                size = Size(barThickness, barLenV),
+                                cornerRadius = CornerRadius(barThickness / 2f, barThickness / 2f)
+                            )
+                            drawRoundRect(
+                                color = edgeColor,
+                                topLeft = Offset(right - barThickness / 2f, (top + bottom) / 2f - barLenV / 2f),
+                                size = Size(barThickness, barLenV),
+                                cornerRadius = CornerRadius(barThickness / 2f, barThickness / 2f)
+                            )
+
+                            // Samsung-style 4 L-shaped corner handles
+                            val arm = min(min(boxW, boxH) * 0.28f, 20.dp.toPx())
+                            val cornerStroke = 3.5.dp.toPx()
+                            val cornerColor = Color.White
+
+                            // Top-Left
+                            drawLine(cornerColor, Offset(left, top), Offset(left + arm, top), cornerStroke, StrokeCap.Round)
+                            drawLine(cornerColor, Offset(left, top), Offset(left, top + arm), cornerStroke, StrokeCap.Round)
+                            // Top-Right
+                            drawLine(cornerColor, Offset(right, top), Offset(right - arm, top), cornerStroke, StrokeCap.Round)
+                            drawLine(cornerColor, Offset(right, top), Offset(right, top + arm), cornerStroke, StrokeCap.Round)
+                            // Bottom-Left
+                            drawLine(cornerColor, Offset(left, bottom), Offset(left + arm, bottom), cornerStroke, StrokeCap.Round)
+                            drawLine(cornerColor, Offset(left, bottom), Offset(left, bottom - arm), cornerStroke, StrokeCap.Round)
+                            // Bottom-Right
+                            drawLine(cornerColor, Offset(right, bottom), Offset(right - arm, bottom), cornerStroke, StrokeCap.Round)
+                            drawLine(cornerColor, Offset(right, bottom), Offset(right, bottom - arm), cornerStroke, StrokeCap.Round)
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
+                }
+
+                val rotW = if (rotationDeg.toInt() % 180 != 0) fullDims.second else fullDims.first
+                val rotH = if (rotationDeg.toInt() % 180 != 0) fullDims.first else fullDims.second
+                val baseW = if (rotW > 0) rotW else bmp.width
+                val baseH = if (rotH > 0) rotH else bmp.height
+                val outPxW = ((cropRect.right - cropRect.left) * baseW).roundToInt().coerceAtLeast(1)
+                val outPxH = ((cropRect.bottom - cropRect.top) * baseH).roundToInt().coerceAtLeast(1)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = tr(lang, "کادر را لمس و جابه‌جا کنید", "Drag frame to reposition"),
+                        text = tr(lang, "گوشه‌ها یا لبه‌های کادر را بکشید", "Drag any edge or corner handle to crop"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$outPxW × $outPxH px",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NinePalette.CyanAccent
                     )
                 }
             }
@@ -678,45 +1037,18 @@ fun ImageCropperScreen(
                                 selected = aspect == a,
                                 onClick = {
                                     aspect = a
-                                    val ratio = a.ratio
                                     val bmp = previewBmp
-                                    if (ratio != null && bmp != null) {
+                                    if (bmp != null) {
                                         val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                                        if (ratio >= imgR) {
-                                            cropWidthFrac = 0.85f
-                                            cropHeightFrac = (0.85f * imgR / ratio).coerceIn(0.2f, 0.95f)
-                                        } else {
-                                            cropHeightFrac = 0.85f
-                                            cropWidthFrac = (0.85f * ratio / imgR).coerceIn(0.2f, 0.95f)
-                                        }
-                                        centerXFrac = 0.5f
-                                        centerYFrac = 0.5f
+                                        cropRect = fitCropRectForAspect(a.ratio, imgR)
                                     }
                                 },
+                                modifier = Modifier.testTag("crop_aspect_${a.name.lowercase()}"),
                                 label = { Text(a.label) }
                             )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(tr(lang, "بزرگ‌نمایی کادر عرض (${(cropWidthFrac * 100).roundToInt()}٪)", "Crop Width (${(cropWidthFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
-                    Slider(
-                        value = cropWidthFrac,
-                        onValueChange = { w ->
-                            cropWidthFrac = w
-                            val ratio = aspect.ratio
-                            val bmp = previewBmp
-                            if (ratio != null && bmp != null) {
-                                val imgR = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
-                                cropHeightFrac = (w * imgR / ratio).coerceIn(0.15f, 1f)
-                            }
-                        },
-                        valueRange = 0.2f..1f
-                    )
-                    if (aspect == CropAspect.FREE) {
-                        Text(tr(lang, "ارتفاع کادر (${(cropHeightFrac * 100).roundToInt()}٪)", "Crop Height (${(cropHeightFrac * 100).roundToInt()}%)"), style = MaterialTheme.typography.bodySmall)
-                        Slider(value = cropHeightFrac, onValueChange = { cropHeightFrac = it }, valueRange = 0.2f..1f)
-                    }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -748,10 +1080,10 @@ fun ImageCropperScreen(
                         opState = OperationState.Processing(0.4f, "در حال برش دقیق...", "Cropping image...")
                         try {
                             val full = engine.decodeSampledBitmap(uri, maxEdge = 4096)
-                            val left = (centerXFrac - cropWidthFrac / 2f).coerceIn(0f, 0.9f)
-                            val top = (centerYFrac - cropHeightFrac / 2f).coerceIn(0f, 0.9f)
-                            val right = (left + cropWidthFrac).coerceIn(left + 0.05f, 1f)
-                            val bottom = (top + cropHeightFrac).coerceIn(top + 0.05f, 1f)
+                            val left = cropRect.left.coerceIn(0f, 0.94f)
+                            val top = cropRect.top.coerceIn(0f, 0.94f)
+                            val right = cropRect.right.coerceIn(left + 0.05f, 1f)
+                            val bottom = cropRect.bottom.coerceIn(top + 0.05f, 1f)
                             val cropped = engine.cropAndRotate(full, left, top, right, bottom, rotationDeg)
                             if (cropped !== full) full.recycle()
                             val bytes = engine.encodeBitmapToBytes(cropped, outputFormat, qualityPreset.jpegQuality)

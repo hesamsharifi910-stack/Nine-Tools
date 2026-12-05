@@ -112,12 +112,20 @@ enum class ApkToolRoute(
 fun ApkFeatureRoot(
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
+    onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val engine = remember(context) { ApkEngine(context) }
     var activeTool by remember { mutableStateOf<ApkToolRoute?>(null) }
+
+    LaunchedEffect(activeTool) {
+        onToolActiveChange(activeTool != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onToolActiveChange(false) }
+    }
 
     BackHandler(enabled = activeTool != null) {
         activeTool = null

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,12 +82,20 @@ fun ImagesFeatureRoot(
     aiServiceManager: AiServiceManager,
     defaultQuality: QualityPreset,
     onOpenAiGuide: () -> Unit,
+    onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val engine = remember(context) { ImageProcessingEngine(context) }
     var activeTool by remember { mutableStateOf<ImageToolRoute?>(null) }
+
+    LaunchedEffect(activeTool) {
+        onToolActiveChange(activeTool != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onToolActiveChange(false) }
+    }
 
     BackHandler(enabled = activeTool != null) {
         activeTool = null

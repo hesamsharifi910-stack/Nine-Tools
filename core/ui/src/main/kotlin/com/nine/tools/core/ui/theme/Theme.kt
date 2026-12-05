@@ -1,9 +1,6 @@
 package com.nine.tools.core.ui.theme
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -11,7 +8,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
@@ -181,44 +177,12 @@ fun buildNineTypography(language: AppLanguage): Typography {
 }
 
 @Composable
-private fun animateNineColor(target: Color, label: String): Color {
-    val state by animateColorAsState(targetValue = target, animationSpec = tween(300), label = label)
-    return state
-}
-
-@Composable
-private fun rememberAnimatedColorScheme(target: ColorScheme): ColorScheme {
-    return target.copy(
-        primary = animateNineColor(target.primary, "primary"),
-        onPrimary = animateNineColor(target.onPrimary, "onPrimary"),
-        primaryContainer = animateNineColor(target.primaryContainer, "primaryContainer"),
-        onPrimaryContainer = animateNineColor(target.onPrimaryContainer, "onPrimaryContainer"),
-        secondary = animateNineColor(target.secondary, "secondary"),
-        onSecondary = animateNineColor(target.onSecondary, "onSecondary"),
-        secondaryContainer = animateNineColor(target.secondaryContainer, "secondaryContainer"),
-        onSecondaryContainer = animateNineColor(target.onSecondaryContainer, "onSecondaryContainer"),
-        tertiary = animateNineColor(target.tertiary, "tertiary"),
-        onTertiary = animateNineColor(target.onTertiary, "onTertiary"),
-        background = animateNineColor(target.background, "background"),
-        onBackground = animateNineColor(target.onBackground, "onBackground"),
-        surface = animateNineColor(target.surface, "surface"),
-        onSurface = animateNineColor(target.onSurface, "onSurface"),
-        surfaceVariant = animateNineColor(target.surfaceVariant, "surfaceVariant"),
-        onSurfaceVariant = animateNineColor(target.onSurfaceVariant, "onSurfaceVariant"),
-        outline = animateNineColor(target.outline, "outline"),
-        error = animateNineColor(target.error, "error"),
-        onError = animateNineColor(target.onError, "onError")
-    )
-}
-
-@Composable
 fun NineToolsTheme(
     language: AppLanguage,
     darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val targetColors = if (darkTheme) NineDarkColors else NineLightColors
-    val animatedColors = rememberAnimatedColorScheme(targetColors)
     val typography = buildNineTypography(language)
 
     CompositionLocalProvider(
@@ -226,7 +190,7 @@ fun NineToolsTheme(
         LocalLayoutDirection provides language.layoutDirection
     ) {
         MaterialTheme(
-            colorScheme = animatedColors,
+            colorScheme = targetColors,
             typography = typography,
             shapes = NineShapes,
             content = content

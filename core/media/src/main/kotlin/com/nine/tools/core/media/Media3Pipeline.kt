@@ -6,8 +6,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.media.MediaCodec
 import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -187,6 +191,8 @@ class Media3Pipeline(private val context: Context) {
         endMs: Long,
         onProgress: (Float) -> Unit
     ): ExportResult {
+        val safeStartMs = startMs.coerceAtLeast(0L)
+        val safeEndMs = endMs.coerceAtLeast(safeStartMs + 200L)
         val hasAudio = withContext(Dispatchers.IO) {
             runCatching { inspectVideo(inputUri).hasAudio }.getOrDefault(true)
         }
@@ -194,20 +200,132 @@ class Media3Pipeline(private val context: Context) {
             .setUri(inputUri)
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startMs.coerceAtLeast(0L))
-                    .setEndPositionMs(endMs.coerceAtLeast(startMs + 100L))
+                    .setStartPositionMs(safeStartMs)
+                    .setEndPositionMs(safeEndMs)
                     .build()
             )
             .build()
         val editedBuilder = EditedMediaItem.Builder(mediaItem)
         if (!hasAudio) editedBuilder.setRemoveAudio(true)
-        return runTransformer(
-            videoMimeType = MimeTypes.VIDEO_H264,
-            audioMimeType = if (hasAudio) MimeTypes.AUDIO_AAC else null,
-            outputFile = outputFile,
-            onProgress = onProgress
-        ) { transformer ->
-            transformer.start(editedBuilder.build(), outputFile.absolutePath)
+        return try {
+            runTransformer(
+                videoMimeType = MimeTypes.VIDEO_H264,
+                audioMimeType = if (hasAudio) MimeTypes.AUDIO_AAC else null,
+                outputFile = outputFile,
+                onProgress = onProgress
+            ) { transformer ->
+                transformer.start(editedBuilder.build(), outputFile.absolutePath)
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            trimVideoFastMuxFallback(inputUri, outputFile, safeStartMs, safeEndMs, onProgress)
+        }
+    }
+
+    private suspend fun trimVideoFastMuxFallback(
+        inputUri: Uri,
+        outputFile: File,
+        startMs: Long,
+        endMs: Long,
+        onProgress: (Float) -> Unit
+    ): ExportResult = withContext(Dispatchers.IO) {
+        if (outputFile.exists()) outputFile.delete()
+        val extractor = MediaExtractor()
+        extractor.setDataSource(context, inputUri, null)
+        val muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        var muxerStarted = false
+        try {
+            val trackMap = HashMap<Int, Int>()
+            var videoExtractorTrack = -1
+            var maxBufSize = 512 * 1024
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                    val dstIdx = muxer.addTrack(fmt)
+                    trackMap[i] = dstIdx
+                    if (mime.startsWith("video/") && videoExtractorTrack < 0) {
+                        videoExtractorTrack = i
+                    }
+                    if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        maxBufSize = maxOf(maxBufSize, fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                    }
+                }
+            }
+            if (trackMap.isEmpty()) {
+                throw IllegalStateException("No trimmable video/audio tracks found")
+            }
+
+            val startUs = startMs * 1000L
+            val endUs = endMs * 1000L
+
+            if (videoExtractorTrack >= 0) {
+                extractor.selectTrack(videoExtractorTrack)
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                val syncTime = extractor.sampleTime
+                extractor.unselectTrack(videoExtractorTrack)
+                trackMap.keys.forEach { extractor.selectTrack(it) }
+                extractor.seekTo(if (syncTime >= 0L) minOf(syncTime, startUs) else startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            } else {
+                trackMap.keys.forEach { extractor.selectTrack(it) }
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context, inputUri)
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+                if (rot != null) muxer.setOrientationHint(rot)
+            }
+            runCatching { retriever.release() }
+
+            muxer.start()
+            muxerStarted = true
+
+            val buffer = ByteBuffer.allocateDirect(maxBufSize)
+            val info = MediaCodec.BufferInfo()
+            var baseTimeUs = -1L
+            val finishedTracks = HashSet<Int>()
+            val spanUs = (endUs - startUs).coerceAtLeast(1L)
+
+            while (finishedTracks.size < trackMap.size) {
+                val sampleTrack = extractor.sampleTrackIndex
+                if (sampleTrack < 0) break
+                val dstTrack = trackMap[sampleTrack]
+                if (dstTrack == null || finishedTracks.contains(sampleTrack)) {
+                    extractor.advance()
+                    continue
+                }
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) {
+                    finishedTracks.add(sampleTrack)
+                    extractor.unselectTrack(sampleTrack)
+                    continue
+                }
+                val sampleTime = extractor.sampleTime
+                if (sampleTime > endUs) {
+                    finishedTracks.add(sampleTrack)
+                    extractor.unselectTrack(sampleTrack)
+                    continue
+                }
+                if (baseTimeUs < 0L) baseTimeUs = sampleTime
+                info.offset = 0
+                info.size = sampleSize
+                info.presentationTimeUs = (sampleTime - baseTimeUs).coerceAtLeast(0L)
+                @Suppress("DEPRECATION")
+                info.flags = extractor.sampleFlags
+                muxer.writeSampleData(dstTrack, buffer, info)
+                if (sampleTime >= startUs) {
+                    onProgress(((sampleTime - startUs).toFloat() / spanUs).coerceIn(0.05f, 0.96f))
+                }
+                extractor.advance()
+            }
+            onProgress(1f)
+            ExportResult.Builder().setFileSizeBytes(outputFile.length()).build()
+        } finally {
+            runCatching { extractor.release() }
+            if (muxerStarted) runCatching { muxer.stop() }
+            runCatching { muxer.release() }
         }
     }
 
@@ -275,9 +393,10 @@ class Media3Pipeline(private val context: Context) {
                     .build()
             )
         }
+        val safeSpeed = speed.coerceIn(0.5f, 10f)
         val sonic = SonicAudioProcessor().apply {
-            setSpeed(speed.coerceIn(0.5f, 20f))
-            setPitch(if (preservePitch) 1.0f else speed.coerceIn(0.5f, 20f))
+            setSpeed(safeSpeed)
+            setPitch(if (preservePitch) 1.0f else safeSpeed)
         }
         val edited = EditedMediaItem.Builder(itemBuilder.build())
             .setRemoveVideo(true)

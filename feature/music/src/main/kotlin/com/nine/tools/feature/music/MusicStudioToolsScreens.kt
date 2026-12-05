@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,11 +69,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.nine.tools.core.ai.AiPromptTemplates
 import com.nine.tools.core.ai.AiServiceManager
@@ -117,39 +123,80 @@ fun AudioTrimmerScreen(
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("") }
-    var durationMs by remember { mutableStateOf(0L) }
-    var startMs by remember { mutableStateOf(0L) }
-    var endMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var startMs by remember { mutableLongStateOf(0L) }
+    var endMs by remember { mutableLongStateOf(0L) }
+    var playbackPosMs by remember { mutableLongStateOf(0L) }
+    var isPlaying by remember { mutableStateOf(false) }
     var startText by remember { mutableStateOf("0") }
     var endText by remember { mutableStateOf("0") }
     var waveform by remember { mutableStateOf<List<Float>>(emptyList()) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-    DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    val pDur = exoPlayer.duration
+                    if (pDur != C.TIME_UNSET && pDur > 0L && durationMs <= 1000L) {
+                        durationMs = pDur
+                        if (endMs <= 1000L || endMs > pDur) {
+                            endMs = pDur
+                            endText = pDur.toString()
+                        }
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    exoPlayer.pause()
+                    exoPlayer.seekTo(startMs)
+                    playbackPosMs = startMs
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
             opState = OperationState.Idle
+            exoPlayer.stop()
             exoPlayer.setMediaItem(MediaItem.fromUri(uri))
             exoPlayer.prepare()
             scope.launch(Dispatchers.IO) {
                 val info = runCatching { pcmEngine.inspectAudio(uri) }.getOrNull()
-                val dur = info?.durationMs?.coerceAtLeast(1000L) ?: 1000L
-                durationMs = dur
-                startMs = 0L; endMs = dur
-                startText = "0"; endText = dur.toString()
-                waveform = pcmEngine.extractWaveformBars(uri, 56)
+                val dur = info?.durationMs?.takeIf { it > 0L } ?: 1000L
+                val bars = runCatching { pcmEngine.extractWaveformBars(uri, 56) }.getOrDefault(emptyList())
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    durationMs = dur
+                    startMs = 0L; endMs = dur; playbackPosMs = 0L
+                    startText = "0"; endText = dur.toString()
+                    waveform = bars
+                }
             }
         }
     }
 
-    LaunchedEffect(exoPlayer.isPlaying, endMs) {
-        while (exoPlayer.isPlaying) {
-            if (exoPlayer.currentPosition >= endMs) exoPlayer.pause()
-            delay(120L)
+    LaunchedEffect(isPlaying, startMs, endMs) {
+        while (isPlaying) {
+            val pos = exoPlayer.currentPosition
+            playbackPosMs = pos
+            if (pos >= endMs) {
+                exoPlayer.pause()
+                exoPlayer.seekTo(startMs)
+                playbackPosMs = startMs
+                break
+            }
+            delay(35L)
         }
     }
 
@@ -170,51 +217,131 @@ fun AudioTrimmerScreen(
         }
 
         if (selectedUri != null) {
+            val safeDuration = durationMs.coerceAtLeast(1000L)
+            val safeStart = startMs.coerceIn(0L, (safeDuration - 200L).coerceAtLeast(0L))
+            val safeEnd = endMs.coerceIn((safeStart + 200L).coerceAtMost(safeDuration), safeDuration)
+            val barsToShow = if (waveform.isNotEmpty()) waveform else List(48) { 0.35f }
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    if (waveform.isNotEmpty()) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(86.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black.copy(alpha = 0.25f))
-                                .padding(horizontal = 6.dp, vertical = 8.dp)
-                        ) {
-                            val barW = size.width / (waveform.size * 1.6f)
-                            val gap = barW * 0.6f
-                            val startFrac = startMs.toFloat() / durationMs.coerceAtLeast(1L)
-                            val endFrac = endMs.toFloat() / durationMs.coerceAtLeast(1L)
-                            waveform.forEachIndexed { idx, amp ->
-                                val x = idx * (barW + gap)
-                                val frac = idx.toFloat() / waveform.size
-                                val active = frac in startFrac..endFrac
-                                val barH = (amp * size.height).coerceAtLeast(6f)
-                                drawRoundRect(
-                                    color = if (active) NinePalette.EmeraldAccent else Color.Gray.copy(alpha = 0.45f),
-                                    topLeft = Offset(x, (size.height - barH) / 2f),
-                                    size = Size(barW, barH),
-                                    cornerRadius = CornerRadius(4f, 4f)
-                                )
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(94.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .pointerInput(safeDuration) {
+                                detectTapGestures { offset ->
+                                    val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                                    val target = (frac * safeDuration).toLong()
+                                    playbackPosMs = target
+                                    exoPlayer.seekTo(target)
+                                }
                             }
+                            .pointerInput(safeDuration) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                                    val target = (frac * safeDuration).toLong()
+                                    playbackPosMs = target
+                                    exoPlayer.seekTo(target)
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 10.dp)
+                            .testTag("audio_trim_waveform_canvas")
+                    ) {
+                        val barCount = barsToShow.size.coerceAtLeast(1)
+                        val barW = size.width / (barCount * 1.6f)
+                        val gap = barW * 0.6f
+                        val startFrac = safeStart.toFloat() / safeDuration
+                        val endFrac = safeEnd.toFloat() / safeDuration
+                        val startX = startFrac * size.width
+                        val endX = endFrac * size.width
+
+                        // Active selected region backdrop
+                        drawRect(
+                            color = NinePalette.EmeraldAccent.copy(alpha = 0.14f),
+                            topLeft = Offset(startX, 0f),
+                            size = Size((endX - startX).coerceAtLeast(0f), size.height)
+                        )
+
+                        barsToShow.forEachIndexed { idx, amp ->
+                            val x = idx * (barW + gap)
+                            val frac = idx.toFloat() / barCount
+                            val active = frac in startFrac..endFrac
+                            val barH = (amp * size.height).coerceAtLeast(6f)
+                            drawRoundRect(
+                                color = if (active) NinePalette.EmeraldAccent else Color.Gray.copy(alpha = 0.42f),
+                                topLeft = Offset(x, (size.height - barH) / 2f),
+                                size = Size(barW, barH),
+                                cornerRadius = CornerRadius(4f, 4f)
+                            )
                         }
-                        Spacer(Modifier.height(10.dp))
+
+                        // Trim boundary vertical lines
+                        drawLine(
+                            color = NinePalette.EmeraldAccent.copy(alpha = 0.75f),
+                            start = Offset(startX, 0f),
+                            end = Offset(startX, size.height),
+                            strokeWidth = 1.5.dp.toPx()
+                        )
+                        drawLine(
+                            color = NinePalette.EmeraldAccent.copy(alpha = 0.75f),
+                            start = Offset(endX, 0f),
+                            end = Offset(endX, size.height),
+                            strokeWidth = 1.5.dp.toPx()
+                        )
+
+                        // Live moving vertical playhead needle
+                        val playFrac = (playbackPosMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+                        val playX = (playFrac * size.width).coerceIn(0f, size.width)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.35f),
+                            start = Offset(playX, 0f),
+                            end = Offset(playX, size.height),
+                            strokeWidth = 5.dp.toPx()
+                        )
+                        drawLine(
+                            color = NinePalette.CyanAccent,
+                            start = Offset(playX, 0f),
+                            end = Offset(playX, size.height),
+                            strokeWidth = 2.2.dp.toPx()
+                        )
+                        val capR = 4.dp.toPx()
+                        drawCircle(color = NinePalette.CyanAccent, radius = capR, center = Offset(playX, capR))
+                        drawCircle(color = NinePalette.CyanAccent, radius = capR, center = Offset(playX, size.height - capR))
                     }
-                    Text(
-                        text = "${FormatUtils.formatDurationMs(startMs)}  —  ${FormatUtils.formatDurationMs(endMs)}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NinePalette.CyanAccent
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${FormatUtils.formatDurationMs(safeStart)}  —  ${FormatUtils.formatDurationMs(safeEnd)}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NinePalette.CyanAccent
+                        )
+                        Text(
+                            text = "${FormatUtils.formatDurationMs(playbackPosMs.coerceIn(0L, safeDuration))} / ${FormatUtils.formatDurationMs(safeDuration)}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     RangeSlider(
-                        value = startMs.toFloat()..endMs.toFloat().coerceAtLeast(startMs.toFloat() + 100f),
+                        value = safeStart.toFloat()..safeEnd.toFloat(),
                         onValueChange = { r ->
-                            val s = r.start.toLong().coerceIn(0L, durationMs - 200L)
-                            val e = r.endInclusive.toLong().coerceIn(s + 200L, durationMs)
+                            val s = r.start.toLong().coerceIn(0L, (safeDuration - 200L).coerceAtLeast(0L))
+                            val e = r.endInclusive.toLong().coerceIn((s + 200L).coerceAtMost(safeDuration), safeDuration)
                             startMs = s; endMs = e
                             startText = s.toString(); endText = e.toString()
+                            if (!isPlaying) {
+                                playbackPosMs = s
+                                exoPlayer.seekTo(s)
+                            }
                         },
-                        valueRange = 0f..durationMs.toFloat().coerceAtLeast(1000f)
+                        valueRange = 0f..safeDuration.toFloat()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -232,7 +359,7 @@ fun AudioTrimmerScreen(
                             onValueChange = { t ->
                                 endText = t.filter { it.isDigit() }
                                 val v = endText.toLongOrNull()
-                                if (v != null && v in (startMs + 200L)..durationMs) endMs = v
+                                if (v != null && v in (startMs + 200L)..safeDuration) endMs = v
                             },
                             label = { Text(tr(lang, "پایان (ms)", "End (ms)")) },
                             modifier = Modifier.weight(1f)
@@ -241,7 +368,12 @@ fun AudioTrimmerScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = { exoPlayer.seekTo(startMs); exoPlayer.play() },
+                            onClick = {
+                                exoPlayer.seekTo(safeStart)
+                                playbackPosMs = safeStart
+                                exoPlayer.playWhenReady = true
+                                exoPlayer.play()
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null)
@@ -498,11 +630,16 @@ fun AudioSpeedScreen(
     var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
-    val exoPlayer = remember { ExoPlayer.Builder(context).build() }
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ONE
+        }
+    }
     DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
 
     LaunchedEffect(speed, preservePitch) {
-        exoPlayer.playbackParameters = PlaybackParameters(speed, if (preservePitch) 1f else speed)
+        val clamped = speed.coerceIn(0.5f, 10.0f)
+        exoPlayer.playbackParameters = PlaybackParameters(clamped, if (preservePitch) 1f else clamped)
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -510,6 +647,7 @@ fun AudioSpeedScreen(
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
             opState = OperationState.Idle
+            exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
             exoPlayer.setMediaItem(MediaItem.fromUri(uri))
             exoPlayer.prepare()
             scope.launch(Dispatchers.IO) {
@@ -542,7 +680,25 @@ fun AudioSpeedScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = NinePalette.CyanAccent
                 )
-                Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.5f..20.0f)
+                Slider(
+                    value = speed.coerceIn(0.5f, 10.0f),
+                    onValueChange = { speed = it.coerceIn(0.5f, 10.0f) },
+                    valueRange = 0.5f..10.0f,
+                    modifier = Modifier.testTag("audio_speed_slider")
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0.5f, 1.0f, 1.5f, 2.0f, 5.0f, 10.0f).forEach { preset ->
+                        FilterChip(
+                            selected = kotlin.math.abs(speed - preset) < 0.05f,
+                            onClick = { speed = preset },
+                            label = { Text("${if (preset % 1f == 0f) preset.toInt() else preset}x") }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 if (origDurationMs > 0L) {
                     val estMs = (origDurationMs / speed).toLong()
                     Text(
@@ -560,6 +716,11 @@ fun AudioSpeedScreen(
                     Text(tr(lang, "حفظ گام صدا (Preserve Pitch)", "Preserve Pitch (Sonic)"), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = preservePitch, onCheckedChange = { preservePitch = it })
                 }
+                Text(
+                    text = tr(lang, "پخش خودکار حلقه‌ای (Loop) تا سرعت 10x فعال است", "Looping preview enabled (0.5x – 10x)"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NinePalette.EmeraldAccent
+                )
                 if (speed > 4.0f) {
                     Text(
                         text = tr(
@@ -574,10 +735,14 @@ fun AudioSpeedScreen(
                 if (selectedUri != null) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { exoPlayer.play() }, modifier = Modifier.weight(1f)) {
+                        OutlinedButton(onClick = {
+                            exoPlayer.repeatMode = Player.REPEAT_MODE_ONE
+                            exoPlayer.playWhenReady = true
+                            exoPlayer.play()
+                        }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "پیش‌نمایش", "Preview"))
+                            Text(tr(lang, "پیش‌نمایش (حلقه‌ای)", "Preview (Loop)"))
                         }
                         OutlinedButton(onClick = { exoPlayer.pause() }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.Stop, contentDescription = null)
@@ -599,25 +764,27 @@ fun AudioSpeedScreen(
                 testTag = "run_audio_speed_button"
             ) {
                 val uri = selectedUri ?: return@PrimaryStudioButton
+                exoPlayer.pause()
                 scope.launch {
                     val opId = OperationManager.start("تغییر سرعت صوت", "Changing Audio Speed")
                     val tempOut = storage.createTempWorkFile("aspeed_", "m4a")
+                    val clampedSpeed = speed.coerceIn(0.5f, 10.0f)
                     val bitrateBps = when (qualityPreset) {
                         QualityPreset.LOW -> 96_000
                         QualityPreset.MEDIUM -> 160_000
                         QualityPreset.HIGH -> 256_000
                         QualityPreset.ORIGINAL -> 320_000
                     }
-                    opState = OperationState.Processing(0.15f, "در حال تغییر سرعت با Sonic...", "Processing speed ${String.format("%.2fx", speed)}...")
+                    opState = OperationState.Processing(0.15f, "در حال تغییر سرعت با Sonic...", "Processing speed ${String.format("%.2fx", clampedSpeed)}...")
                     try {
-                        media3.exportAudioWithSpeed(uri, tempOut, speed, preservePitch, bitrateBps = bitrateBps) { p ->
+                        media3.exportAudioWithSpeed(uri, tempOut, clampedSpeed, preservePitch, bitrateBps = bitrateBps) { p ->
                             opState = OperationState.Processing(p, "در حال پردازش ${(p * 100).roundToInt()}%...", "Exporting ${(p * 100).roundToInt()}%...")
                         }
                         val saved = storage.saveFileToNineTools(
                             tempOut, StorageCategory.MUSIC, "speed",
-                            "${fileName.substringBeforeLast('.')}_${String.format("%.1fx", speed)}", "m4a", "audio/mp4"
+                            "${fileName.substringBeforeLast('.')}_${String.format("%.1fx", clampedSpeed)}", "m4a", "audio/mp4"
                         )
-                        historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر سرعت صوت (${String.format("%.2fx", speed)})", "Audio Speed (${String.format("%.2fx", speed)})", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                        historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر سرعت صوت (${String.format("%.2fx", clampedSpeed)})", "Audio Speed (${String.format("%.2fx", clampedSpeed)})", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
                         opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "فایل با سرعت جدید ذخیره شد", "Speed-adjusted audio saved")
                     } catch (t: Throwable) {
                         opState = OperationState.Error(t.toAppError())

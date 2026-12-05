@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VpnKey
@@ -59,6 +60,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,8 +74,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.nine.tools.core.ai.AiPromptTemplates
@@ -472,42 +476,89 @@ fun VideoTrimmerScreen(
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("") }
-    var durationMs by remember { mutableStateOf(0L) }
-    var startMs by remember { mutableStateOf(0L) }
-    var endMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var startMs by remember { mutableLongStateOf(0L) }
+    var endMs by remember { mutableLongStateOf(0L) }
     var startText by remember { mutableStateOf("0") }
     var endText by remember { mutableStateOf("0") }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isRangePreviewActive by remember { mutableStateOf(false) }
+    var playbackPosMs by remember { mutableLongStateOf(0L) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-    DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing) isRangePreviewActive = false
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    val pDur = exoPlayer.duration
+                    if (pDur != C.TIME_UNSET && pDur > 0L && durationMs <= 1000L) {
+                        durationMs = pDur
+                        if (endMs <= 1000L || endMs > pDur) {
+                            endMs = pDur
+                            endText = pDur.toString()
+                        }
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
+                    isRangePreviewActive = false
+                    exoPlayer.pause()
+                    exoPlayer.seekTo(startMs)
+                    playbackPosMs = startMs
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
             opState = OperationState.Idle
+            isRangePreviewActive = false
+            exoPlayer.stop()
             exoPlayer.setMediaItem(MediaItem.fromUri(uri))
             exoPlayer.prepare()
             scope.launch(Dispatchers.IO) {
                 val info = runCatching { media3.inspectVideo(uri) }.getOrNull()
-                val dur = info?.durationMs?.coerceAtLeast(1000L) ?: 1000L
-                durationMs = dur
-                startMs = 0L
-                endMs = dur
-                startText = "0"
-                endText = dur.toString()
+                val dur = info?.durationMs?.takeIf { it > 0L } ?: 1000L
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    durationMs = dur
+                    startMs = 0L
+                    endMs = dur
+                    playbackPosMs = 0L
+                    startText = "0"
+                    endText = dur.toString()
+                }
             }
         }
     }
 
-    // Enforce end loop during preview
-    LaunchedEffect(exoPlayer.isPlaying, endMs) {
-        while (exoPlayer.isPlaying) {
-            if (exoPlayer.currentPosition >= endMs) {
+    // Enforce selected [startMs, endMs] range whenever previewing or playing
+    LaunchedEffect(isPlaying, isRangePreviewActive, startMs, endMs) {
+        while (isPlaying) {
+            val pos = exoPlayer.currentPosition
+            playbackPosMs = pos
+            if (isRangePreviewActive && pos >= endMs) {
+                isRangePreviewActive = false
                 exoPlayer.pause()
+                exoPlayer.seekTo(startMs)
+                playbackPosMs = startMs
+                break
+            } else if (!isRangePreviewActive && pos >= endMs) {
+                exoPlayer.pause()
+                break
             }
-            delay(150L)
+            delay(45L)
         }
     }
 
@@ -528,6 +579,9 @@ fun VideoTrimmerScreen(
         }
 
         if (selectedUri != null) {
+            val safeDuration = durationMs.coerceAtLeast(1000L)
+            val safeStart = startMs.coerceIn(0L, (safeDuration - 200L).coerceAtLeast(0L))
+            val safeEnd = endMs.coerceIn((safeStart + 200L).coerceAtMost(safeDuration), safeDuration)
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     AndroidView(
@@ -543,21 +597,37 @@ fun VideoTrimmerScreen(
                         modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(12.dp))
                     )
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "${FormatUtils.formatDurationMs(startMs)}  —  ${FormatUtils.formatDurationMs(endMs)}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NinePalette.CyanAccent
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${FormatUtils.formatDurationMs(safeStart)}  —  ${FormatUtils.formatDurationMs(safeEnd)}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NinePalette.CyanAccent
+                        )
+                        Text(
+                            text = FormatUtils.formatDurationMs(playbackPosMs.coerceIn(0L, safeDuration)),
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     RangeSlider(
-                        value = startMs.toFloat()..endMs.toFloat().coerceAtLeast(startMs.toFloat() + 100f),
+                        value = safeStart.toFloat()..safeEnd.toFloat(),
                         onValueChange = { r ->
-                            val s = r.start.toLong().coerceIn(0L, durationMs - 200L)
-                            val e = r.endInclusive.toLong().coerceIn(s + 200L, durationMs)
+                            val s = r.start.toLong().coerceIn(0L, (safeDuration - 200L).coerceAtLeast(0L))
+                            val e = r.endInclusive.toLong().coerceIn((s + 200L).coerceAtMost(safeDuration), safeDuration)
                             startMs = s; endMs = e
                             startText = s.toString(); endText = e.toString()
+                            if (!isPlaying) {
+                                exoPlayer.seekTo(s)
+                                playbackPosMs = s
+                            }
                         },
-                        valueRange = 0f..durationMs.toFloat().coerceAtLeast(1000f)
+                        valueRange = 0f..safeDuration.toFloat()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
@@ -577,7 +647,7 @@ fun VideoTrimmerScreen(
                             onValueChange = { t ->
                                 endText = t.filter { it.isDigit() }
                                 val v = endText.toLongOrNull()
-                                if (v != null && v in (startMs + 200L)..durationMs) {
+                                if (v != null && v in (startMs + 200L)..safeDuration) {
                                     endMs = v
                                 }
                             },
@@ -588,14 +658,31 @@ fun VideoTrimmerScreen(
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = {
-                            exoPlayer.seekTo(startMs)
-                            exoPlayer.play()
+                            if (isPlaying && isRangePreviewActive) {
+                                isRangePreviewActive = false
+                                exoPlayer.pause()
+                            } else {
+                                isRangePreviewActive = true
+                                exoPlayer.seekTo(safeStart)
+                                playbackPosMs = safeStart
+                                exoPlayer.playWhenReady = true
+                                exoPlayer.play()
+                            }
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().testTag("video_trim_preview_range_button")
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                        Icon(
+                            imageVector = if (isPlaying && isRangePreviewActive) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                            contentDescription = null
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text(tr(lang, "پخش محدوده انتخابی", "Preview Selected Range"))
+                        Text(
+                            if (isPlaying && isRangePreviewActive) {
+                                tr(lang, "توقف پیش‌نمایش محدوده", "Stop Range Preview")
+                            } else {
+                                tr(lang, "پخش محدوده انتخابی", "Preview Selected Range")
+                            }
+                        )
                     }
                 }
             }
@@ -604,16 +691,18 @@ fun VideoTrimmerScreen(
                 PrimaryStudioButton(
                     text = tr(lang, "برش واقعی و ذخیره ویدئو", "Trim & Save Video"),
                     icon = Icons.Filled.ContentCut,
-                    enabled = endMs > startMs + 200L && opState !is OperationState.Processing,
+                    enabled = safeEnd > safeStart + 200L && opState !is OperationState.Processing,
                     testTag = "run_video_trim_button"
                 ) {
                     val uri = selectedUri ?: return@PrimaryStudioButton
+                    isRangePreviewActive = false
+                    exoPlayer.pause()
                     scope.launch {
                         val opId = OperationManager.start("برش ویدئو", "Trimming Video")
                         val tempOut = storage.createTempWorkFile("vtrim_", "mp4")
                         opState = OperationState.Processing(0.1f, "در حال برش دقیق ویدئو...", "Trimming video...")
                         try {
-                            media3.trimVideo(uri, tempOut, startMs, endMs) { p ->
+                            media3.trimVideo(uri, tempOut, safeStart, safeEnd) { p ->
                                 opState = OperationState.Processing(p, "در حال برش ${(p * 100).roundToInt()}%...", "Trimming ${(p * 100).roundToInt()}%...")
                             }
                             val saved = storage.saveFileToNineTools(

@@ -49,6 +49,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -115,12 +117,20 @@ fun PdfFeatureRoot(
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
     aiServiceManager: AiServiceManager,
+    onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val engine = remember(context, aiServiceManager) { PdfEngine(context, storage, aiServiceManager) }
     var activeTool by remember { mutableStateOf<PdfToolRoute?>(null) }
+
+    LaunchedEffect(activeTool) {
+        onToolActiveChange(activeTool != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onToolActiveChange(false) }
+    }
 
     BackHandler(enabled = activeTool != null) { activeTool = null }
 

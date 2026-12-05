@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InstallMobile
@@ -107,18 +108,16 @@ fun NineToolsBackground(
     content: @Composable () -> Unit
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val topLeftColor by animateColorAsState(
-        targetValue = if (isDark) NinePalette.DeepBlueBlob.copy(alpha = 0.72f)
-        else NinePalette.LightBlueBlob.copy(alpha = 0.36f),
-        animationSpec = tween(320),
-        label = "bgTopLeft"
-    )
-    val bottomRightColor by animateColorAsState(
-        targetValue = if (isDark) NinePalette.DeepGreenBlob.copy(alpha = 0.72f)
-        else NinePalette.LightGreenBlob.copy(alpha = 0.32f),
-        animationSpec = tween(320),
-        label = "bgBottomRight"
-    )
+    val topLeftColor = if (isDark) {
+        NinePalette.DeepBlueBlob.copy(alpha = 0.72f)
+    } else {
+        NinePalette.LightBlueBlob.copy(alpha = 0.36f)
+    }
+    val bottomRightColor = if (isDark) {
+        NinePalette.DeepGreenBlob.copy(alpha = 0.72f)
+    } else {
+        NinePalette.LightGreenBlob.copy(alpha = 0.32f)
+    }
 
     Box(
         modifier = modifier
@@ -221,6 +220,7 @@ fun FixedTopBar(
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeToggle: () -> Unit,
     onAiClick: () -> Unit,
+    onFolderClick: () -> Unit,
     onAboutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -231,7 +231,7 @@ fun FixedTopBar(
             isDarkTheme -> NinePalette.RoseError
             else -> NinePalette.RoseErrorLightMode
         },
-        animationSpec = tween(260),
+        animationSpec = tween(180),
         label = "topBarAiStatusColor"
     )
     val aiDescription = if (isAiConnected) {
@@ -239,8 +239,9 @@ fun FixedTopBar(
     } else {
         tr(language, "هوش مصنوعی متصل نیست — ورود کلید API", "AI API Disconnected — Configure Key")
     }
+    val folderDesc = tr(language, "مشاهده پوشه برنامه", "View App Folder")
 
-    // Keep Left=[About, Theme, AI], Center=[Fa | EN], Right=Nine Tools anchored across RTL/LTR
+    // Keep Left=[About, Theme, AI, Folder], Center=[Fa | EN], Right=Nine Tools anchored across RTL/LTR
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Surface(
             modifier = modifier.fillMaxWidth(),
@@ -301,8 +302,8 @@ fun FixedTopBar(
                             AnimatedContent(
                                 targetState = isDarkTheme,
                                 transitionSpec = {
-                                    (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.72f)) togetherWith
-                                        (fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.72f))
+                                    (fadeIn(tween(140)) + scaleIn(tween(140), initialScale = 0.78f)) togetherWith
+                                        (fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.78f))
                                 },
                                 label = "themeIconAnim"
                             ) { dark ->
@@ -334,6 +335,27 @@ fun FixedTopBar(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 12.sp,
                                 color = aiStatusColor
+                            )
+                        }
+                    }
+
+                    // Round Read-Only Folder Viewer button right next to AI
+                    Surface(
+                        onClick = onFolderClick,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .semantics { contentDescription = folderDesc }
+                            .testTag("top_bar_folder_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }

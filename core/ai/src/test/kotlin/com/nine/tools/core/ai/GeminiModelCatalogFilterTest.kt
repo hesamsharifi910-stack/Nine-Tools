@@ -62,4 +62,10 @@ class GeminiModelCatalogFilterTest {
         val pdfOcrPrompt = AiPromptTemplates.pdfOcrInstruction()
         assertTrue(pdfOcrPrompt.contains("OCR"))
     }
+
+    @Test
+    fun `sanitizeKey removes whitespace, newlines, and RTL or BOM clipboard markers`() {
+        val dirty = "\u200F\uFEFF AIzaSyTestKey_12345\n67890\u200C \r"
+        assertEquals("AIzaSyTestKey_1234567890", SecureApiKeyStore.sanitizeKey(dirty))
+    }
 }

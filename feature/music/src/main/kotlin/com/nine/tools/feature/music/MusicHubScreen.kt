@@ -19,6 +19,8 @@ import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,7 +56,7 @@ enum class MusicToolRoute(
     COVER("تغییر کاور", "Album Art", Icons.Filled.Album),
     TRIM("برش موسیقی", "Trimmer", Icons.Filled.ContentCut),
     MIXER("ریمیکس و ادغام", "Remix & Mix", Icons.Filled.LibraryMusic),
-    SPEED("تغییر سرعت", "Speed (0.5x–20x)", Icons.Filled.Speed),
+    SPEED("تغییر سرعت", "Speed (0.5x–10x)", Icons.Filled.Speed),
     AI_TRANSCRIBE("صوت به متن", "Audio to Text", Icons.Filled.GraphicEq, true)
 }
 
@@ -65,6 +67,7 @@ fun MusicFeatureRoot(
     aiServiceManager: AiServiceManager,
     defaultQuality: QualityPreset,
     onOpenAiGuide: () -> Unit,
+    onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -73,6 +76,13 @@ fun MusicFeatureRoot(
     val tagEditor = remember(context) { AudioTagEditor(context) }
     val media3 = remember(context) { Media3Pipeline(context) }
     var activeTool by remember { mutableStateOf<MusicToolRoute?>(null) }
+
+    LaunchedEffect(activeTool) {
+        onToolActiveChange(activeTool != null)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onToolActiveChange(false) }
+    }
 
     BackHandler(enabled = activeTool != null) {
         activeTool = null

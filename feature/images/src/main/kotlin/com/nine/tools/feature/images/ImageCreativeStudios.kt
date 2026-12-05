@@ -35,8 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -67,7 +69,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.OperationManager
@@ -660,7 +664,11 @@ fun TextOnImageScreen(
     onShareOutput: (SavedOutput) -> Unit
 ) {
     val lang = LocalAppLanguage.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val fontManager = remember(context) { CustomFontManager(context) }
+    var customFonts by remember { mutableStateOf(fontManager.listFonts()) }
+    var fontImportError by remember { mutableStateOf<String?>(null) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("image") }
     var baseBmp by remember { mutableStateOf<Bitmap?>(null) }
@@ -680,6 +688,26 @@ fun TextOnImageScreen(
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
             opState = OperationState.Idle
+        }
+    }
+
+    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val res = fontManager.importFont(uri)
+            res.onSuccess { entry ->
+                fontImportError = null
+                customFonts = fontManager.listFonts()
+                val idx = layers.indexOfFirst { it.id == selectedLayerId }
+                if (idx >= 0) {
+                    layers[idx] = layers[idx].copy(customFontPath = entry.file.absolutePath)
+                }
+            }.onFailure { err ->
+                fontImportError = err.localizedMessage ?: tr(
+                    lang,
+                    "فایل فونت معتبر نیست (فقط TTF / OTF پشتیبانی می‌شود)",
+                    "Invalid font file (only .ttf and .otf are supported)"
+                )
+            }
         }
     }
 
@@ -796,11 +824,15 @@ fun TextOnImageScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         listOf("Sans" to 0, "Serif" to 1, "Mono" to 2).forEach { (lbl, fIdx) ->
                             FilterChip(
-                                selected = activeLayer.fontIndex == fIdx,
-                                onClick = { layers[activeIdx] = activeLayer.copy(fontIndex = fIdx) },
+                                selected = activeLayer.customFontPath == null && activeLayer.fontIndex == fIdx,
+                                onClick = { layers[activeIdx] = activeLayer.copy(fontIndex = fIdx, customFontPath = null) },
                                 label = { Text(lbl) }
                             )
                         }
@@ -814,6 +846,91 @@ fun TextOnImageScreen(
                             onClick = { layers[activeIdx] = activeLayer.copy(italic = !activeLayer.italic) },
                             label = { Text("I") }
                         )
+                        OutlinedButton(
+                            onClick = {
+                                fontPicker.launch(
+                                    arrayOf(
+                                        "font/ttf",
+                                        "font/otf",
+                                        "application/x-font-ttf",
+                                        "application/x-font-opentype",
+                                        "application/font-sfnt",
+                                        "application/octet-stream"
+                                    )
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("import_custom_font_button")
+                        ) {
+                            Icon(Icons.Filled.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr(lang, "فونت دلخواه (TTF/OTF)", "Import Font"))
+                        }
+                    }
+
+                    if (fontImportError != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = fontImportError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (customFonts.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = tr(lang, "فونت‌های ذخیره‌شده من", "Saved Custom Fonts"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NinePalette.CyanAccent
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            customFonts.forEach { fontEntry ->
+                                val fontPath = fontEntry.file.absolutePath
+                                val isSelected = activeLayer.customFontPath == fontPath
+                                val chipFamily = remember(fontPath) {
+                                    fontManager.loadTypeface(fontPath)?.let { FontFamily(it) }
+                                }
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { layers[activeIdx] = activeLayer.copy(customFontPath = fontPath) },
+                                    modifier = Modifier.testTag("custom_font_chip_${fontEntry.id}"),
+                                    label = {
+                                        Text(
+                                            text = fontEntry.displayName,
+                                            fontFamily = chipFamily,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        IconButton(
+                                            onClick = {
+                                                fontManager.deleteFont(fontEntry)
+                                                customFonts = fontManager.listFonts()
+                                                for (i in layers.indices) {
+                                                    if (layers[i].customFontPath == fontPath) {
+                                                        layers[i] = layers[i].copy(customFontPath = null)
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .testTag("delete_custom_font_${fontEntry.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = tr(lang, "حذف فونت ${fontEntry.displayName}", "Delete font ${fontEntry.displayName}"),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(tr(lang, "اندازه متن: ${activeLayer.sizeSp.roundToInt()}", "Font Size: ${activeLayer.sizeSp.roundToInt()}"), style = MaterialTheme.typography.bodySmall)

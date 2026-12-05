@@ -102,6 +102,7 @@ data class TextOverlayLayer(
     val id: Long,
     val text: String,
     val fontIndex: Int = 0, // 0=Sans, 1=Serif, 2=Mono
+    val customFontPath: String? = null,
     val colorInt: Int = Color.WHITE,
     val gradientColorInt: Int? = null,
     val sizeSp: Float = 32f,
@@ -693,11 +694,14 @@ class ImageProcessingEngine(private val context: Context) {
                 layer.italic -> Typeface.ITALIC
                 else -> Typeface.NORMAL
             }
-            val baseFamily = when (layer.fontIndex) {
-                1 -> Typeface.SERIF
-                2 -> Typeface.MONOSPACE
-                else -> Typeface.SANS_SERIF
-            }
+            val baseFamily = layer.customFontPath
+                ?.takeIf { it.isNotBlank() && File(it).exists() }
+                ?.let { path -> runCatching { Typeface.createFromFile(path) }.getOrNull() }
+                ?: when (layer.fontIndex) {
+                    1 -> Typeface.SERIF
+                    2 -> Typeface.MONOSPACE
+                    else -> Typeface.SANS_SERIF
+                }
             val tf = Typeface.create(baseFamily, style)
             val textSizePx = (layer.sizeSp * 2.2f * scaleFactor).coerceAtLeast(16f)
 

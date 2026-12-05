@@ -80,11 +80,11 @@ fun AiGuideScreen(
 
     var keyInput by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
-    var hasStoredKey by remember { mutableStateOf(aiServiceManager.keyStore.loadKey() != null) }
+    val hasStoredKey by aiServiceManager.keyStore.hasKeyFlow.collectAsState()
     var textModelMenuOpen by remember { mutableStateOf(false) }
     var imageModelMenuOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(hasStoredKey) {
+    LaunchedEffect(Unit) {
         if (hasStoredKey && status.config.availableModels.isEmpty() && status.status != AiConnectionStatus.TESTING) {
             aiServiceManager.testSavedKey()
         }
@@ -183,13 +183,14 @@ fun AiGuideScreen(
                             text = if (hasStoredKey) tr(lang, "جایگزینی و آزمایش کلید", "Replace & Test Key")
                             else tr(lang, "ذخیره و آزمایش اتصال", "Save & Test Connection"),
                             icon = Icons.Filled.AutoAwesome,
-                            enabled = keyInput.isNotBlank() && status.status != AiConnectionStatus.TESTING,
+                            enabled = keyInput.isNotBlank(),
                             testTag = "ai_save_test_button",
                             onClick = {
                                 scope.launch {
-                                    aiServiceManager.saveAndTestKey(keyInput)
-                                    hasStoredKey = aiServiceManager.keyStore.loadKey() != null
-                                    if (hasStoredKey) keyInput = ""
+                                    val res = aiServiceManager.saveAndTestKey(keyInput)
+                                    if (res.isSuccess) {
+                                        keyInput = ""
+                                    }
                                 }
                             }
                         )
@@ -209,7 +210,6 @@ fun AiGuideScreen(
                                 OutlinedButton(
                                     onClick = {
                                         aiServiceManager.deleteKey()
-                                        hasStoredKey = false
                                         keyInput = ""
                                     },
                                     modifier = Modifier.weight(1f).testTag("ai_delete_key_button")

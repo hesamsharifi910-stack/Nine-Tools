@@ -50,6 +50,14 @@ data class InputFileMeta(
     val extension: String
 )
 
+data class ReadOnlyFileEntry(
+    val name: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val mimeType: String,
+    val extension: String
+)
+
 class NineToolsStorage(
     private val context: Context,
     private val settingsRepository: SettingsRepository? = null
@@ -385,6 +393,120 @@ class NineToolsStorage(
     fun openInputStream(uri: Uri): InputStream? = runCatching {
         context.contentResolver.openInputStream(uri)
     }.getOrNull()
+
+    suspend fun listCategoryFiles(category: StorageCategory): List<ReadOnlyFileEntry> = withContext(Dispatchers.IO) {
+        val entries = LinkedHashMap<String, ReadOnlyFileEntry>()
+
+        // 1. User-selected SAF root `Nine Tools/<Category>`
+        val safUriStr = settingsRepository?.currentSafRootUri().orEmpty()
+        if (safUriStr.isNotBlank() && hasPersistedSafRoot(safUriStr)) {
+            runCatching {
+                val rootDoc = DocumentFile.fromTreeUri(context, Uri.parse(safUriStr)) ?: return@runCatching
+                val nineToolsDir = if (rootDoc.name.equals("Nine Tools", ignoreCase = true) && rootDoc.isDirectory) {
+                    rootDoc
+                } else {
+                    rootDoc.findFile("Nine Tools")?.takeIf { it.isDirectory }
+                }
+                val catDir = nineToolsDir?.findFile(category.folderName)?.takeIf { it.isDirectory }
+                catDir?.listFiles()?.forEach { doc ->
+                    if (doc.isFile) {
+                        val name = doc.name?.takeIf { it.isNotBlank() } ?: return@forEach
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        val mime = doc.type ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                        val key = "${name.lowercase()}_${doc.length()}"
+                        entries.putIfAbsent(
+                            key,
+                            ReadOnlyFileEntry(
+                                name = name,
+                                sizeBytes = doc.length().coerceAtLeast(0L),
+                                lastModifiedMs = doc.lastModified().coerceAtLeast(0L),
+                                mimeType = mime,
+                                extension = ext
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. MediaStore fallback `.../Nine Tools/<Category>`
+        runCatching {
+            val cr = context.contentResolver
+            val collection = when (category) {
+                StorageCategory.IMAGES -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                StorageCategory.VIDEOS -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                StorageCategory.MUSIC -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                StorageCategory.APK, StorageCategory.PDF -> MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }
+            val projection = arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.MIME_TYPE,
+                MediaStore.MediaColumns.RELATIVE_PATH
+            )
+            val expectedSegment = "Nine Tools/${category.folderName}"
+            val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+            val args = arrayOf("%$expectedSegment%")
+            cr.query(collection, projection, selection, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cursor ->
+                val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    val name = if (nameCol >= 0) cursor.getString(nameCol) else null
+                    if (name.isNullOrBlank()) continue
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
+                    val modifiedSec = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
+                        ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                        ?: "application/octet-stream"
+                    val key = "${name.lowercase()}_$size"
+                    entries.putIfAbsent(
+                        key,
+                        ReadOnlyFileEntry(
+                            name = name,
+                            sizeBytes = size,
+                            lastModifiedMs = modifiedSec * 1000L,
+                            mimeType = mime,
+                            extension = ext
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. App-specific Nine Tools/<Category> folder
+        listOfNotNull(
+            context.getExternalFilesDir(null),
+            context.filesDir
+        ).distinctBy { it.absolutePath }.forEach { baseDir ->
+            val catFolder = File(baseDir, "Nine Tools/${category.folderName}")
+            if (catFolder.exists() && catFolder.isDirectory) {
+                catFolder.listFiles()?.forEach { file ->
+                    if (file.isFile) {
+                        val name = file.name
+                        val ext = file.extension.lowercase()
+                        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                        val key = "${name.lowercase()}_${file.length()}"
+                        entries.putIfAbsent(
+                            key,
+                            ReadOnlyFileEntry(
+                                name = name,
+                                sizeBytes = file.length().coerceAtLeast(0L),
+                                lastModifiedMs = file.lastModified().coerceAtLeast(0L),
+                                mimeType = mime,
+                                extension = ext
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        entries.values.sortedByDescending { it.lastModifiedMs }
+    }
 }
 
 class InsufficientSpaceException : Exception("Insufficient storage space")

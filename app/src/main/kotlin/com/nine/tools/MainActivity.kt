@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +71,7 @@ import kotlinx.coroutines.launch
 
 private enum class AppRoute {
     CATEGORIES,
+    FOLDER_VIEWER,
     ABOUT,
     AI_GUIDE
 }
@@ -110,6 +112,8 @@ private fun NineToolsApp(container: AppContainer) {
     var previousRoute by remember { mutableStateOf(AppRoute.CATEGORIES) }
     var safBannerDismissed by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { ToolCategory.entries.size })
+    val activeToolsByCategory = remember { mutableStateMapOf<ToolCategory, Boolean>() }
+    val isCurrentCategoryInsideTool = activeToolsByCategory[ToolCategory.entries[pagerState.currentPage]] == true
 
     val hasValidSafFolder = remember(settings.safRootUri) {
         container.storage.hasPersistedSafRoot(settings.safRootUri)
@@ -161,6 +165,7 @@ private fun NineToolsApp(container: AppContainer) {
                                 scope.launch { container.settingsRepository.setThemeMode(nextMode) }
                             },
                             onAiClick = { navigateTo(AppRoute.AI_GUIDE) },
+                            onFolderClick = { navigateTo(AppRoute.FOLDER_VIEWER) },
                             onAboutClick = { navigateTo(AppRoute.ABOUT) }
                         )
                         activeOp?.let { op ->
@@ -258,6 +263,7 @@ private fun NineToolsApp(container: AppContainer) {
 
                                     HorizontalPager(
                                         state = pagerState,
+                                        userScrollEnabled = !isCurrentCategoryInsideTool,
                                         modifier = Modifier.weight(1f).fillMaxWidth(),
                                         beyondViewportPageCount = 1
                                     ) { page ->
@@ -267,35 +273,46 @@ private fun NineToolsApp(container: AppContainer) {
                                                 historyRepository = container.historyRepository,
                                                 aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.imageQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) }
+                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
+                                                onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.IMAGES] = active }
                                             )
                                             ToolCategory.VIDEOS -> VideosFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
                                                 aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.videoQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) }
+                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
+                                                onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.VIDEOS] = active }
                                             )
                                             ToolCategory.MUSIC -> MusicFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
                                                 aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.audioQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) }
+                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
+                                                onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.MUSIC] = active }
                                             )
                                             ToolCategory.APK -> ApkFeatureRoot(
                                                 storage = container.storage,
-                                                historyRepository = container.historyRepository
+                                                historyRepository = container.historyRepository,
+                                                onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.APK] = active }
                                             )
                                             ToolCategory.PDF -> PdfFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
-                                                aiServiceManager = container.aiServiceManager
+                                                aiServiceManager = container.aiServiceManager,
+                                                onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.PDF] = active }
                                             )
                                         }
                                     }
                                 }
                             }
+
+                            AppRoute.FOLDER_VIEWER -> FolderViewerScreen(
+                                storage = container.storage,
+                                storageFolderLabel = settings.customStoragePathLabel,
+                                onBack = { currentRoute = AppRoute.CATEGORIES }
+                            )
 
                             AppRoute.ABOUT -> AboutScreen(
                                 onBack = { currentRoute = AppRoute.CATEGORIES },

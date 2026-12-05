@@ -450,38 +450,9 @@ class PdfEngine(
         return bmp
     }
 
-    suspend fun extractPdfToText(
-        sourceFile: File,
-        baseName: String,
-        saveToFile: Boolean,
-        onProgress: (Float) -> Unit = {}
-    ): Pair<String, SavedOutput?> = withContext(Dispatchers.IO) {
-        val sb = StringBuilder()
-        PDDocument.load(sourceFile).use { doc ->
-            val stripper = PDFTextStripper().apply { sortByPosition = true }
-            val total = doc.numberOfPages.coerceAtLeast(1)
-            for (p in 1..total) {
-                coroutineContext.ensureActive()
-                stripper.startPage = p
-                stripper.endPage = p
-                val pageText = stripper.getText(doc).trim()
-                sb.append("=== Page ").append(p).append(" ===\n")
-                sb.append(pageText.ifBlank { "[No extractable text on page $p]" }).append("\n\n")
-                onProgress(p.toFloat() / total)
-            }
-        }
-        val finalStr = sb.toString().trim()
-        val saved = if (saveToFile) {
-            storage.saveBytesToNineTools(
-                bytes = finalStr.toByteArray(Charsets.UTF_8),
-                category = StorageCategory.PDF,
-                subfolder = "text",
-                baseName = baseName,
-                extension = "txt",
-                mimeType = "text/plain"
-            )
-        } else null
-        finalStr to saved
+    private sealed interface DocxPageContent {
+        data class TextLines(val lines: List<String>) : DocxPageContent
+        data class PageImage(val jpegBytes: ByteArray, val widthPx: Int, val heightPx: Int) : DocxPageContent
     }
 
     suspend fun exportPdfToDocx(
@@ -489,23 +460,61 @@ class PdfEngine(
         baseName: String,
         onProgress: (Float) -> Unit = {}
     ): SavedOutput = withContext(Dispatchers.IO) {
-        val pagesBlocks = mutableListOf<List<String>>()
-        PDDocument.load(sourceFile).use { doc ->
-            val stripper = PDFTextStripper().apply { sortByPosition = true }
-            val total = doc.numberOfPages.coerceAtLeast(1)
-            for (p in 1..total) {
-                coroutineContext.ensureActive()
-                stripper.startPage = p
-                stripper.endPage = p
-                val text = stripper.getText(doc).trim()
-                pagesBlocks.add(text.lines())
-                onProgress(p.toFloat() / total * 0.85f)
+        val pages = mutableListOf<DocxPageContent>()
+
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        try {
+            pfd = runCatching { ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
+            renderer = pfd?.let { runCatching { PdfRenderer(it) }.getOrNull() }
+
+            PDDocument.load(sourceFile).use { doc ->
+                val stripper = PDFTextStripper().apply { sortByPosition = true }
+                val total = doc.numberOfPages.coerceAtLeast(1)
+
+                for (p in 1..total) {
+                    coroutineContext.ensureActive()
+                    val rawText = runCatching {
+                        stripper.startPage = p
+                        stripper.endPage = p
+                        stripper.getText(doc)
+                    }.getOrNull().orEmpty()
+
+                    val cleanedLines = rawText
+                        .replace("\r\n", "\n")
+                        .replace('\r', '\n')
+                        .lines()
+                        .map { line -> sanitizeXmlText(line).trimEnd() }
+                        .dropWhile { it.isBlank() }
+                        .dropLastWhile { it.isBlank() }
+
+                    val hasMeaningfulText = cleanedLines.any { line ->
+                        line.any { !it.isWhitespace() }
+                    }
+
+                    if (hasMeaningfulText) {
+                        pages.add(DocxPageContent.TextLines(cleanedLines))
+                    } else if (renderer != null && (p - 1) < renderer.pageCount) {
+                        val imgContent = renderPdfPageToJpeg(renderer, p - 1)
+                        if (imgContent != null) {
+                            pages.add(imgContent)
+                        }
+                    }
+                    onProgress((p.toFloat() / total) * 0.85f)
+                }
             }
+        } finally {
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
+        }
+
+        if (pages.isEmpty()) {
+            throw IllegalStateException("PDF contains no exportable text or pages")
         }
 
         val docxTemp = storage.createTempWorkFile("pdf2word_", "docx")
         try {
-            writeMinimalDocx(docxTemp, pagesBlocks)
+            writeCompliantDocx(docxTemp, pages)
             onProgress(0.95f)
             storage.saveFileToNineTools(
                 sourceFile = docxTemp,
@@ -520,94 +529,251 @@ class PdfEngine(
         }
     }
 
-    private fun writeMinimalDocx(target: File, pagesLines: List<List<String>>) {
-        val contentTypes = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-              <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-              <Default Extension="xml" ContentType="application/xml"/>
-              <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-            </Types>
-        """.trimIndent()
+    private fun renderPdfPageToJpeg(renderer: PdfRenderer, pageIndex: Int): DocxPageContent.PageImage? {
+        return runCatching {
+            renderer.openPage(pageIndex).use { page ->
+                val maxEdge = 1650f
+                val srcW = page.width.coerceAtLeast(1)
+                val srcH = page.height.coerceAtLeast(1)
+                val scale = min(maxEdge / max(srcW, srcH), 2.2f).coerceAtLeast(1f)
+                val bmpW = (srcW * scale).toInt().coerceIn(100, 1800)
+                val bmpH = (srcH * scale).toInt().coerceIn(100, 2400)
+                val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+                try {
+                    bmp.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    val bytes = ByteArrayOutputStream().use { bos ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 88, bos)
+                        bos.toByteArray()
+                    }
+                    DocxPageContent.PageImage(bytes, bmpW, bmpH)
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+        }.getOrNull()
+    }
 
-        val rootRels = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-            </Relationships>
-        """.trimIndent()
+    private fun writeCompliantDocx(target: File, pages: List<DocxPageContent>) {
+        val imageEntries = mutableListOf<Triple<String, String, ByteArray>>() // rId, mediaPath, bytes
+        var nextImgNum = 1
 
         val bodyXml = buildString {
-            pagesLines.forEachIndexed { pageIdx, lines ->
+            pages.forEachIndexed { pageIdx, pageContent ->
                 if (pageIdx > 0) {
                     append("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>")
                 }
-                var i = 0
-                while (i < lines.size) {
-                    val line = lines[i].trimEnd()
-                    val isTableLike = line.contains("|") && line.count { it == '|' } >= 2
-                    if (isTableLike) {
-                        append("<w:tbl><w:tblPr><w:tblBorders>")
-                        append("<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
-                        append("<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
-                        append("<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
-                        append("<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
-                        append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
-                        append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
-                        append("</w:tblBorders></w:tblPr>")
-                        while (i < lines.size && lines[i].contains("|")) {
-                            val cells = lines[i].trim().trim('|').split('|').map { it.trim() }
-                            append("<w:tr>")
-                            cells.forEach { cell ->
-                                append("<w:tc><w:p><w:r><w:t xml:space=\"preserve\">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>")
+                when (pageContent) {
+                    is DocxPageContent.TextLines -> {
+                        val lines = pageContent.lines
+                        var i = 0
+                        while (i < lines.size) {
+                            val line = lines[i]
+                            val isTableLike = line.contains("|") && line.count { it == '|' } >= 2
+                            if (isTableLike) {
+                                val rawRows = mutableListOf<List<String>>()
+                                while (i < lines.size && lines[i].contains("|")) {
+                                    val cells = lines[i].trim().trim('|').split('|').map { it.trim() }
+                                    rawRows.add(cells)
+                                    i++
+                                }
+                                val colCount = rawRows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                                val totalTableDxa = 9360 // 6.5 inches usable width in twips
+                                val colWidthDxa = (totalTableDxa / colCount).coerceAtLeast(400)
+
+                                append("<w:tbl>")
+                                append("<w:tblPr>")
+                                append("<w:tblW w:w=\"$totalTableDxa\" w:type=\"dxa\"/>")
+                                append("<w:tblBorders>")
+                                append("<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                                append("<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                                append("<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                                append("<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"94A3B8\"/>")
+                                append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+                                append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+                                append("</w:tblBorders>")
+                                append("</w:tblPr>")
+                                append("<w:tblGrid>")
+                                repeat(colCount) { append("<w:gridCol w:w=\"$colWidthDxa\"/>") }
+                                append("</w:tblGrid>")
+
+                                rawRows.forEach { rowCells ->
+                                    append("<w:tr>")
+                                    for (cIdx in 0 until colCount) {
+                                        val cell = rowCells.getOrNull(cIdx).orEmpty()
+                                        val hasRtl = cell.any { it in '\u0600'..'\u06FF' }
+                                        append("<w:tc><w:tcPr><w:tcW w:w=\"$colWidthDxa\" w:type=\"dxa\"/></w:tcPr>")
+                                        append("<w:p>")
+                                        if (hasRtl) append("<w:pPr><w:bidi/></w:pPr>")
+                                        append("<w:r><w:t xml:space=\"preserve\">${escapeXml(cell)}</w:t></w:r></w:p></w:tc>")
+                                    }
+                                    append("</w:tr>")
+                                }
+                                append("</w:tbl>")
+                            } else {
+                                if (line.isBlank()) {
+                                    append("<w:p/>")
+                                } else {
+                                    val hasRtl = line.any { it in '\u0600'..'\u06FF' }
+                                    append("<w:p>")
+                                    if (hasRtl) append("<w:pPr><w:bidi/></w:pPr>")
+                                    append("<w:r><w:t xml:space=\"preserve\">${escapeXml(line)}</w:t></w:r></w:p>")
+                                }
+                                i++
                             }
-                            append("</w:tr>")
-                            i++
                         }
-                        append("</w:tbl>")
-                    } else {
-                        val hasRtl = line.any { it in '\u0600'..'\u06FF' }
-                        append("<w:p>")
-                        if (hasRtl) append("<w:pPr><w:bidi/></w:pPr>")
-                        append("<w:r><w:t xml:space=\"preserve\">${escapeXml(line)}</w:t></w:r></w:p>")
-                        i++
+                    }
+
+                    is DocxPageContent.PageImage -> {
+                        val imgIndex = nextImgNum++
+                        val relId = "rImg$imgIndex"
+                        val mediaFileName = "page_$imgIndex.jpg"
+                        imageEntries.add(Triple(relId, "word/media/$mediaFileName", pageContent.jpegBytes))
+
+                        // Fit cleanly within US Letter/A4 printable area (6.3 in wide x 9.0 in tall in EMUs)
+                        val maxW = 5760000L
+                        val maxH = 8230000L
+                        val ratio = pageContent.heightPx.toDouble() / pageContent.widthPx.coerceAtLeast(1).toDouble()
+                        var cx = maxW
+                        var cy = (cx * ratio).toLong().coerceAtLeast(100000L)
+                        if (cy > maxH) {
+                            cy = maxH
+                            cx = (cy / ratio).toLong().coerceAtLeast(100000L)
+                        }
+
+                        append("<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>")
+                        append("<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">")
+                        append("<wp:extent cx=\"$cx\" cy=\"$cy\"/>")
+                        append("<wp:docPr id=\"$imgIndex\" name=\"Page $imgIndex\"/>")
+                        append("<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>")
+                        append("<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+                        append("<pic:pic>")
+                        append("<pic:nvPicPr><pic:cNvPr id=\"$imgIndex\" name=\"$mediaFileName\"/><pic:cNvPicPr/></pic:nvPicPr>")
+                        append("<pic:blipFill><a:blip r:embed=\"$relId\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>")
+                        append("<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"$cx\" cy=\"$cy\"/></a:xfrm>")
+                        append("<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>")
+                        append("</pic:pic></a:graphicData></a:graphic>")
+                        append("</wp:inline></w:drawing></w:r></w:p>")
                     }
                 }
             }
         }
 
-        val docXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-              <w:body>
-                $bodyXml
-                <w:sectPr/>
-              </w:body>
-            </w:document>
-        """.trimIndent()
+        val contentTypes = buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">")
+            append("<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>")
+            append("<Default Extension=\"xml\" ContentType=\"application/xml\"/>")
+            if (imageEntries.isNotEmpty()) {
+                append("<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>")
+            }
+            append("<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>")
+            append("<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>")
+            append("</Types>")
+        }
+
+        val rootRels = buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+            append("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>")
+            append("</Relationships>")
+        }
+
+        val docRels = buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">")
+            append("<Relationship Id=\"rStyles1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>")
+            imageEntries.forEach { (relId, mediaPath, _) ->
+                val relTarget = mediaPath.removePrefix("word/")
+                append("<Relationship Id=\"$relId\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"$relTarget\"/>")
+            }
+            append("</Relationships>")
+        }
+
+        val stylesXml = buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">")
+            append("<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">")
+            append("<w:name w:val=\"Normal\"/>")
+            append("<w:rPr><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr>")
+            append("</w:style>")
+            append("</w:styles>")
+        }
+
+        val docXml = buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<w:document ")
+            append("xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" ")
+            append("xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" ")
+            append("xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" ")
+            append("xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" ")
+            append("xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">")
+            append("<w:body>")
+            append(bodyXml)
+            append("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\"/></w:sectPr>")
+            append("</w:body></w:document>")
+        }
 
         ZipOutputStream(FileOutputStream(target)).use { zos ->
-            fun put(name: String, content: String) {
+            fun putText(name: String, content: String) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(content.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
-            put("[Content_Types].xml", contentTypes)
-            put("_rels/.rels", rootRels)
-            put("word/document.xml", docXml)
+            putText("[Content_Types].xml", contentTypes)
+            putText("_rels/.rels", rootRels)
+            putText("word/_rels/document.xml.rels", docRels)
+            putText("word/styles.xml", stylesXml)
+            putText("word/document.xml", docXml)
+            imageEntries.forEach { (_, mediaPath, bytes) ->
+                zos.putNextEntry(ZipEntry(mediaPath))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
         }
     }
 
-    private fun escapeXml(input: String): String {
+    private fun sanitizeXmlText(input: String): String {
         val sb = StringBuilder(input.length)
-        for (ch in input) {
+        var idx = 0
+        while (idx < input.length) {
+            val ch = input[idx]
+            if (Character.isHighSurrogate(ch)) {
+                if (idx + 1 < input.length && Character.isLowSurrogate(input[idx + 1])) {
+                    sb.append(ch)
+                    sb.append(input[idx + 1])
+                    idx += 2
+                    continue
+                }
+                idx++
+                continue
+            }
+            if (Character.isLowSurrogate(ch)) {
+                idx++
+                continue
+            }
+            val code = ch.code
+            if (code == 0x09 || code == 0x0A || code == 0x0D || code in 0x20..0xD7FF || code in 0xE000..0xFFFD) {
+                sb.append(ch)
+            } else if (code == 0x0B || code == 0x0C) {
+                sb.append(' ')
+            }
+            idx++
+        }
+        return sb.toString()
+    }
+
+    private fun escapeXml(input: String): String {
+        val clean = sanitizeXmlText(input)
+        val sb = StringBuilder(clean.length)
+        for (ch in clean) {
             when (ch) {
                 '&' -> sb.append("&amp;")
                 '<' -> sb.append("&lt;")
                 '>' -> sb.append("&gt;")
                 '"' -> sb.append("&quot;")
                 '\'' -> sb.append("&apos;")
-                else -> if (ch.code >= 0x20 || ch == '\t' || ch == '\n') sb.append(ch)
+                else -> sb.append(ch)
             }
         }
         return sb.toString()

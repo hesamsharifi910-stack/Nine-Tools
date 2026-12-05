@@ -93,7 +93,7 @@ object MkvEbmlMuxer {
                 val infoBody = ByteArrayOutputStream().apply {
                     writeUintElement(0x2AD7B1, 1_000_000L) // TimestampScale = 1ms
                     writeStringElement(0x4D80, "NineToolsMuxer")
-                    writeStringElement(0x5741, "NineTools 1.5.1")
+                    writeStringElement(0x5741, "NineTools 1.5.6")
                     if (durationUs > 0L) {
                         writeFloat64Element(0x4489, durationUs / 1000.0)
                     }

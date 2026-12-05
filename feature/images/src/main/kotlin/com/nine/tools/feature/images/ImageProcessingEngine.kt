@@ -411,35 +411,48 @@ class ImageProcessingEngine(private val context: Context) {
     }
 
     suspend fun applyFilters(source: Bitmap, adj: FilterAdjustments): Bitmap = withContext(Dispatchers.Default) {
-        var working = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val safeSource = if (source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            source
+        }
+        var working = Bitmap.createBitmap(safeSource.width.coerceAtLeast(1), safeSource.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(working)
         val matrix = buildFilterColorMatrix(adj)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(matrix)
         }
-        canvas.drawBitmap(source, 0f, 0f, paint)
+        canvas.drawBitmap(safeSource, 0f, 0f, paint)
+        if (safeSource !== source && !safeSource.isRecycled) {
+            safeSource.recycle()
+        }
 
         // Highlights & Shadows tone curve pass when adjusted
         if (adj.highlights != 0f || adj.shadows != 0f || adj.preset == FilterPreset.HDR || adj.preset == FilterPreset.FADE) {
             applyToneAdjustmentsInPlace(working, adj)
         }
 
-        // Fast box blur
+        // Fast box blur (ensure result is distinct and mutable ARGB_8888)
         if (adj.blur > 0.5f) {
             val blurred = fastBoxBlur(working, adj.blur.roundToInt().coerceIn(1, 18))
-            working.recycle()
-            working = blurred
+            if (blurred !== working && !working.isRecycled) {
+                working.recycle()
+            }
+            working = ensureMutableArgb8888(blurred)
         }
 
-        // Unsharp mask sharpening
+        // Unsharp mask sharpening (row-buffer convolution into working bitmap)
         if (adj.sharpness > 1f) {
             val sharpened = applySharpen(working, adj.sharpness / 100f)
-            working.recycle()
-            working = sharpened
+            if (sharpened !== working && !working.isRecycled) {
+                working.recycle()
+            }
+            working = ensureMutableArgb8888(sharpened)
         }
 
         // Vignette overlay
         if (adj.vignette > 0.5f) {
+            working = ensureMutableArgb8888(working)
             val vCanvas = Canvas(working)
             val rad = max(working.width, working.height) * 0.75f
             val strength = (adj.vignette / 100f * 210f).roundToInt().coerceIn(0, 220)
@@ -455,10 +468,20 @@ class ImageProcessingEngine(private val context: Context) {
 
         // Film grain
         if (adj.grain > 1f) {
-            applyFilmGrainInPlace(working, (adj.grain / 100f * 36f).roundToInt())
+            working = ensureMutableArgb8888(working)
+            applyFilmGrainInPlace(working, (adj.grain / 100f * 36f).roundToInt().coerceAtLeast(1))
         }
 
         working
+    }
+
+    private fun ensureMutableArgb8888(bmp: Bitmap): Bitmap {
+        if (bmp.isMutable && bmp.config == Bitmap.Config.ARGB_8888) return bmp
+        val copy = bmp.copy(Bitmap.Config.ARGB_8888, true)
+        if (copy !== bmp && !bmp.isRecycled) {
+            bmp.recycle()
+        }
+        return copy
     }
 
     private fun buildFilterColorMatrix(adj: FilterAdjustments): ColorMatrix {
@@ -601,79 +624,101 @@ class ImageProcessingEngine(private val context: Context) {
     private fun applyToneAdjustmentsInPlace(bitmap: Bitmap, adj: FilterAdjustments) {
         val w = bitmap.width
         val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val row = IntArray(w)
         val shadowAdj = adj.shadows / 100f * 55f
         val highAdj = adj.highlights / 100f * 55f + (if (adj.preset == FilterPreset.HDR) -15f else 0f)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val a = c ushr 24
-            var r = (c ushr 16) and 0xFF
-            var g = (c ushr 8) and 0xFF
-            var b = c and 0xFF
-            val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
-            val delta = shadowAdj * (1f - lum) * (1f - lum) + highAdj * lum * lum
-            r = (r + delta).roundToInt().coerceIn(0, 255)
-            g = (g + delta).roundToInt().coerceIn(0, 255)
-            b = (b + delta).roundToInt().coerceIn(0, 255)
-            pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) {
+                val c = row[x]
+                val a = c ushr 24
+                var r = (c ushr 16) and 0xFF
+                var g = (c ushr 8) and 0xFF
+                var b = c and 0xFF
+                val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                val delta = shadowAdj * (1f - lum) * (1f - lum) + highAdj * lum * lum
+                r = (r + delta).roundToInt().coerceIn(0, 255)
+                g = (g + delta).roundToInt().coerceIn(0, 255)
+                b = (b + delta).roundToInt().coerceIn(0, 255)
+                row[x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            bitmap.setPixels(row, 0, w, 0, y, w, 1)
         }
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
 
     private fun applyFilmGrainInPlace(bitmap: Bitmap, amount: Int) {
+        if (amount <= 0) return
         val w = bitmap.width
         val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val row = IntArray(w)
         val rng = Random(42)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val a = c ushr 24
-            val noise = rng.nextInt(-amount, amount + 1)
-            val r = (((c ushr 16) and 0xFF) + noise).coerceIn(0, 255)
-            val g = (((c ushr 8) and 0xFF) + noise).coerceIn(0, 255)
-            val b = ((c and 0xFF) + noise).coerceIn(0, 255)
-            pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) {
+                val c = row[x]
+                val a = c ushr 24
+                val noise = rng.nextInt(-amount, amount + 1)
+                val r = (((c ushr 16) and 0xFF) + noise).coerceIn(0, 255)
+                val g = (((c ushr 8) and 0xFF) + noise).coerceIn(0, 255)
+                val b = ((c and 0xFF) + noise).coerceIn(0, 255)
+                row[x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            bitmap.setPixels(row, 0, w, 0, y, w, 1)
         }
-        bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
     }
 
     private fun fastBoxBlur(src: Bitmap, radius: Int): Bitmap {
-        val scale = (1f / (1f + radius * 0.25f)).coerceIn(0.15f, 1f)
+        val scale = (1f / (1f + radius * 0.25f)).coerceIn(0.15f, 0.92f)
         val smallW = (src.width * scale).roundToInt().coerceAtLeast(1)
         val smallH = (src.height * scale).roundToInt().coerceAtLeast(1)
+        if (smallW >= src.width && smallH >= src.height) {
+            return src.copy(Bitmap.Config.ARGB_8888, true)
+        }
         val down = Bitmap.createScaledBitmap(src, smallW, smallH, true)
         val up = Bitmap.createScaledBitmap(down, src.width, src.height, true)
-        if (down !== up) down.recycle()
-        return up
+        if (down !== src && down !== up && !down.isRecycled) {
+            down.recycle()
+        }
+        return if (up === src) up.copy(Bitmap.Config.ARGB_8888, true) else up
     }
 
     private fun applySharpen(src: Bitmap, strength: Float): Bitmap {
         val w = src.width
         val h = src.height
-        val inPx = IntArray(w * h)
-        val outPx = IntArray(w * h)
-        src.getPixels(inPx, 0, w, 0, 0, w, h)
-        System.arraycopy(inPx, 0, outPx, 0, inPx.size)
+        if (w < 3 || h < 3) return src
         val k = strength.coerceIn(0f, 1.5f)
+        val out = src.copy(Bitmap.Config.ARGB_8888, true)
+        var prev = IntArray(w)
+        var curr = IntArray(w)
+        var next = IntArray(w)
+        val outRow = IntArray(w)
+
+        src.getPixels(prev, 0, w, 0, 0, w, 1)
+        src.getPixels(curr, 0, w, 0, 1, w, 1)
+
         for (y in 1 until h - 1) {
-            val row = y * w
+            src.getPixels(next, 0, w, 0, y + 1, w, 1)
+            outRow[0] = curr[0]
+            outRow[w - 1] = curr[w - 1]
             for (x in 1 until w - 1) {
-                val idx = row + x
-                val c = inPx[idx]
-                val up = inPx[idx - w]
-                val dn = inPx[idx + w]
-                val lt = inPx[idx - 1]
-                val rt = inPx[idx + 1]
+                val c = curr[x]
+                val up = prev[x]
+                val dn = next[x]
+                val lt = curr[x - 1]
+                val rt = curr[x + 1]
                 val a = c ushr 24
                 val r = sharpenChannel((c ushr 16) and 0xFF, (up ushr 16) and 0xFF, (dn ushr 16) and 0xFF, (lt ushr 16) and 0xFF, (rt ushr 16) and 0xFF, k)
                 val g = sharpenChannel((c ushr 8) and 0xFF, (up ushr 8) and 0xFF, (dn ushr 8) and 0xFF, (lt ushr 8) and 0xFF, (rt ushr 8) and 0xFF, k)
                 val b = sharpenChannel(c and 0xFF, up and 0xFF, dn and 0xFF, lt and 0xFF, rt and 0xFF, k)
-                outPx[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                outRow[x] = (a shl 24) or (r shl 16) or (g shl 8) or b
             }
+            out.setPixels(outRow, 0, w, 0, y, w, 1)
+            val tmp = prev
+            prev = curr
+            curr = next
+            next = tmp
         }
-        return Bitmap.createBitmap(outPx, w, h, Bitmap.Config.ARGB_8888)
+        return out
     }
 
     private fun sharpenChannel(c: Int, u: Int, d: Int, l: Int, r: Int, k: Float): Int {

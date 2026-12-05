@@ -1,10 +1,6 @@
 package com.nine.tools.feature.pdf
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -27,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -39,7 +34,6 @@ import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.TextSnippet
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,7 +94,6 @@ enum class PdfToolRoute(
     EDITOR("ویرایشگر PDF", "PDF Editor", Icons.Filled.EditNote),
     PDF_TO_WORD("تبدیل به Word", "To Word", Icons.Filled.Description, "DOCX"),
     IMAGES_TO_PDF("عکس به PDF", "Images to PDF", Icons.Filled.PhotoLibrary),
-    PDF_TO_TXT("تبدیل به TXT", "To TXT", Icons.Filled.TextSnippet),
     MERGE("ادغام PDF", "Merge PDFs", Icons.Filled.Merge),
     SPLIT("تقسیم و استخراج", "Split Pages", Icons.Filled.ContentCut),
     COMPRESS("فشرده‌سازی", "Compress PDF", Icons.Filled.Compress),
@@ -181,7 +174,6 @@ fun PdfFeatureRoot(
                     PdfToolRoute.EDITOR -> PdfEditorScreen(engine, storage, historyRepository, openSaved, shareSaved)
                     PdfToolRoute.PDF_TO_WORD -> PdfToWordScreen(engine, storage, historyRepository, openSaved, shareSaved)
                     PdfToolRoute.IMAGES_TO_PDF -> ImagesToPdfScreen(engine, storage, historyRepository, openSaved, shareSaved)
-                    PdfToolRoute.PDF_TO_TXT -> PdfToTxtScreen(engine, storage, historyRepository, openSaved, shareSaved)
                     PdfToolRoute.MERGE -> PdfMergeScreen(engine, storage, historyRepository, openSaved, shareSaved)
                     PdfToolRoute.SPLIT -> PdfSplitScreen(engine, storage, historyRepository, openSaved, shareSaved)
                     PdfToolRoute.COMPRESS -> PdfCompressScreen(engine, storage, historyRepository, openSaved, shareSaved)
@@ -254,8 +246,8 @@ private fun PdfToWordScreen(
                     Text(
                         text = tr(
                             lang,
-                            "توضیح شفاف: تبدیل PDF به DOCX متن، پاراگراف‌ها و جدول‌های متنی قابل‌تشخیص را حفظ می‌کند، اما حفظ ۱۰۰٪ چیدمان گرافیکی پیچیده همه PDFها تضمین‌پذیر نیست.",
-                            "Notice: PDF to DOCX preserves extractable text, paragraphs & detected tables, though 100% pixel-identical layout on complex PDFs cannot be guaranteed."
+                            "توضیح: متن‌ها، پاراگراف‌ها و جدول‌های قابل استخراج در DOCX قرار می‌گیرند و صفحات اسکن‌شده به‌صورت تصویر در فایل Word درج می‌شوند.",
+                            "Notice: Extractable text, paragraphs, and tables are converted into DOCX content, while scanned pages are embedded as page images."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = NinePalette.CyanAccent
@@ -475,127 +467,6 @@ private fun ImagesToPdfScreen(
             when (val st = opState) {
                 is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang)) { OperationManager.cancelCurrent() }
                 is OperationState.Success -> OutputResultCard(tr(lang, "فایل PDF ساخته شد", "PDF Created"), st.outputPath, { onOpenSaved(st.data) }, { onShareSaved(st.data) })
-                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
-                else -> Unit
-            }
-        }
-    }
-}
-
-@Composable
-private fun PdfToTxtScreen(
-    engine: PdfEngine,
-    storage: NineToolsStorage,
-    historyRepository: HistoryRepository,
-    onOpenSaved: (SavedOutput) -> Unit,
-    onShareSaved: (SavedOutput) -> Unit
-) {
-    val lang = LocalAppLanguage.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var tempFile by remember { mutableStateOf<File?>(null) }
-    var baseName by remember { mutableStateOf("") }
-    var extractedText by remember { mutableStateOf("") }
-    var opState by remember { mutableStateOf<OperationState<SavedOutput?>>(OperationState.Idle) }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            opState = OperationState.Idle
-            extractedText = ""
-            scope.launch {
-                try {
-                    baseName = storage.readInputMeta(uri).displayName.substringBeforeLast('.')
-                    tempFile = storage.copyUriToTempFile(uri, "p2txt_", "pdf")
-                } catch (t: Throwable) {
-                    opState = OperationState.Error(t.toAppError())
-                }
-            }
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            OutlinedButton(
-                onClick = { picker.launch(arrayOf("application/pdf")) },
-                modifier = Modifier.fillMaxWidth().testTag("pdf_to_txt_pick_button")
-            ) {
-                Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (baseName.isBlank()) tr(lang, "انتخاب فایل PDF", "Select PDF File") else "$baseName.pdf")
-            }
-        }
-
-        if (tempFile != null) {
-            item {
-                PrimaryStudioButton(
-                    text = tr(lang, "استخراج متن و ذخیره فایل TXT", "Extract Text & Save TXT"),
-                    icon = Icons.Filled.TextSnippet,
-                    enabled = !OperationManager.isBusy(),
-                    testTag = "pdf_to_txt_run_button",
-                    onClick = {
-                        val src = tempFile ?: return@PrimaryStudioButton
-                        scope.launch {
-                            val opId = OperationManager.start("تبدیل PDF به TXT", "PDF to TXT", coroutineContext[Job])
-                            opState = OperationState.Processing(0f, tr(lang, "در حال استخراج متن صفحات...", "Extracting text..."))
-                            try {
-                                val (txt, saved) = engine.extractPdfToText(src, baseName, saveToFile = true) { p ->
-                                    OperationManager.updateProgress(opId, p)
-                                    opState = OperationState.Processing(p, tr(lang, "در حال خواندن صفحات...", "Reading pages..."))
-                                }
-                                extractedText = txt
-                                if (saved != null) {
-                                    historyRepository.recordSuccess(
-                                        ToolCategory.PDF.id, "PDF به TXT", "PDF to TXT",
-                                        "$baseName.pdf", saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes
-                                    )
-                                }
-                                opState = OperationState.Success(saved, saved?.displayPath.orEmpty())
-                            } catch (t: Throwable) {
-                                opState = OperationState.Error(t.toAppError())
-                            } finally {
-                                OperationManager.finish(opId)
-                            }
-                        }
-                    }
-                )
-            }
-        }
-
-        if (extractedText.isNotBlank()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr(lang, "متن استخراج‌شده", "Extracted Text"), style = MaterialTheme.typography.titleMedium)
-                        OutlinedButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("NineToolsPDFText", extractedText))
-                            Toast.makeText(context, tr(lang, "کپی شد", "Copied"), Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "کپی", "Copy"))
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(extractedText.take(4500), style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-
-        item {
-            when (val st = opState) {
-                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang)) { OperationManager.cancelCurrent() }
-                is OperationState.Success -> st.data?.let {
-                    OutputResultCard(tr(lang, "فایل TXT ذخیره شد", "TXT File Saved"), st.outputPath, { onOpenSaved(it) }, { onShareSaved(it) })
-                }
                 is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
                 else -> Unit
             }

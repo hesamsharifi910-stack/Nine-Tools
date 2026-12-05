@@ -193,20 +193,34 @@ class Media3Pipeline(private val context: Context) {
     ): ExportResult {
         val safeStartMs = startMs.coerceAtLeast(0L)
         val safeEndMs = endMs.coerceAtLeast(safeStartMs + 200L)
-        val hasAudio = withContext(Dispatchers.IO) {
-            runCatching { inspectVideo(inputUri).hasAudio }.getOrDefault(true)
+        val info = withContext(Dispatchers.IO) {
+            runCatching { inspectVideo(inputUri) }.getOrNull()
         }
+        val hasAudio = info?.hasAudio ?: true
         val mediaItem = MediaItem.Builder()
             .setUri(inputUri)
             .setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(safeStartMs)
                     .setEndPositionMs(safeEndMs)
+                    .setStartsAtKeyFrame(false)
                     .build()
             )
             .build()
         val editedBuilder = EditedMediaItem.Builder(mediaItem)
         if (!hasAudio) editedBuilder.setRemoveAudio(true)
+
+        // When trimming the start of a clip, apply an even-aligned presentation or explicit re-encode
+        // when dimensions are odd so Media3 Transformer decodes & clips frames cleanly from safeStartMs.
+        val w = info?.width ?: 0
+        val h = info?.height ?: 0
+        if (w > 0 && h > 0 && (w % 2 != 0 || h % 2 != 0)) {
+            val evenH = (h / 2) * 2
+            if (evenH >= 2) {
+                editedBuilder.setEffects(Effects(emptyList(), listOf(Presentation.createForHeight(evenH))))
+            }
+        }
+
         return try {
             runTransformer(
                 videoMimeType = MimeTypes.VIDEO_H264,
@@ -218,17 +232,33 @@ class Media3Pipeline(private val context: Context) {
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
-            trimVideoFastMuxFallback(inputUri, outputFile, safeStartMs, safeEndMs, onProgress)
+            trimVideoFrameAccurateFallback(inputUri, outputFile, safeStartMs, safeEndMs, onProgress)
         }
     }
 
-    private suspend fun trimVideoFastMuxFallback(
+    private suspend fun trimVideoFrameAccurateFallback(
         inputUri: Uri,
         outputFile: File,
         startMs: Long,
         endMs: Long,
         onProgress: (Float) -> Unit
     ): ExportResult = withContext(Dispatchers.IO) {
+        if (outputFile.exists()) outputFile.delete()
+        val startUs = startMs * 1000L
+        val endUs = endMs * 1000L
+        val spanUs = (endUs - startUs).coerceAtLeast(1L)
+
+        // First try frame-accurate decode->Surface->H.264 encode for video + exact audio packet copy from startUs.
+        val accurateSuccess = runCatching {
+            trimVideoDecodeEncodeSurface(inputUri, outputFile, startUs, endUs, spanUs, onProgress)
+        }.getOrDefault(false)
+
+        if (accurateSuccess && outputFile.exists() && outputFile.length() > 1024L) {
+            onProgress(1f)
+            return@withContext ExportResult.Builder().setFileSizeBytes(outputFile.length()).build()
+        }
+
+        // Last-resort muxing only if codec surface pipeline is unavailable on device: seek to sync at/after startUs when possible.
         if (outputFile.exists()) outputFile.delete()
         val extractor = MediaExtractor()
         extractor.setDataSource(context, inputUri, null)
@@ -252,24 +282,24 @@ class Media3Pipeline(private val context: Context) {
                     }
                 }
             }
-            if (trackMap.isEmpty()) {
-                throw IllegalStateException("No trimmable video/audio tracks found")
-            }
+            if (trackMap.isEmpty()) throw IllegalStateException("No trimmable video/audio tracks found")
 
-            val startUs = startMs * 1000L
-            val endUs = endMs * 1000L
-
+            var effectiveStartUs = startUs
             if (videoExtractorTrack >= 0) {
                 extractor.selectTrack(videoExtractorTrack)
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                val syncTime = extractor.sampleTime
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_NEXT_SYNC)
+                val nextSync = extractor.sampleTime
+                if (nextSync in startUs until endUs) {
+                    effectiveStartUs = nextSync
+                } else {
+                    extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    val prevSync = extractor.sampleTime
+                    effectiveStartUs = if (prevSync >= 0L) prevSync else startUs
+                }
                 extractor.unselectTrack(videoExtractorTrack)
-                trackMap.keys.forEach { extractor.selectTrack(it) }
-                extractor.seekTo(if (syncTime >= 0L) minOf(syncTime, startUs) else startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            } else {
-                trackMap.keys.forEach { extractor.selectTrack(it) }
-                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
+            trackMap.keys.forEach { extractor.selectTrack(it) }
+            extractor.seekTo(effectiveStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
 
             val retriever = MediaMetadataRetriever()
             runCatching {
@@ -286,7 +316,6 @@ class Media3Pipeline(private val context: Context) {
             val info = MediaCodec.BufferInfo()
             var baseTimeUs = -1L
             val finishedTracks = HashSet<Int>()
-            val spanUs = (endUs - startUs).coerceAtLeast(1L)
 
             while (finishedTracks.size < trackMap.size) {
                 val sampleTrack = extractor.sampleTrackIndex
@@ -308,6 +337,10 @@ class Media3Pipeline(private val context: Context) {
                     extractor.unselectTrack(sampleTrack)
                     continue
                 }
+                if (sampleTrack != videoExtractorTrack && sampleTime < effectiveStartUs) {
+                    extractor.advance()
+                    continue
+                }
                 if (baseTimeUs < 0L) baseTimeUs = sampleTime
                 info.offset = 0
                 info.size = sampleSize
@@ -315,9 +348,7 @@ class Media3Pipeline(private val context: Context) {
                 @Suppress("DEPRECATION")
                 info.flags = extractor.sampleFlags
                 muxer.writeSampleData(dstTrack, buffer, info)
-                if (sampleTime >= startUs) {
-                    onProgress(((sampleTime - startUs).toFloat() / spanUs).coerceIn(0.05f, 0.96f))
-                }
+                onProgress(((sampleTime - effectiveStartUs).toFloat() / spanUs).coerceIn(0.05f, 0.96f))
                 extractor.advance()
             }
             onProgress(1f)
@@ -326,6 +357,209 @@ class Media3Pipeline(private val context: Context) {
             runCatching { extractor.release() }
             if (muxerStarted) runCatching { muxer.stop() }
             runCatching { muxer.release() }
+        }
+    }
+
+    private fun trimVideoDecodeEncodeSurface(
+        inputUri: Uri,
+        outputFile: File,
+        startUs: Long,
+        endUs: Long,
+        spanUs: Long,
+        onProgress: (Float) -> Unit
+    ): Boolean {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+
+        try {
+            videoExtractor.setDataSource(context, inputUri, null)
+            var vTrack = -1
+            var vFormat: MediaFormat? = null
+            var aTrack = -1
+            var aFormat: MediaFormat? = null
+            for (i in 0 until videoExtractor.trackCount) {
+                val fmt = videoExtractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") && vTrack < 0) {
+                    vTrack = i
+                    vFormat = fmt
+                } else if (mime.startsWith("audio/") && aTrack < 0) {
+                    aTrack = i
+                    aFormat = fmt
+                }
+            }
+            if (vTrack < 0 || vFormat == null) return false
+
+            val vMime = vFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+            val rawW = vFormat.getInteger(MediaFormat.KEY_WIDTH)
+            val rawH = vFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val width = (rawW / 2) * 2
+            val height = (rawH / 2) * 2
+            if (width <= 0 || height <= 0) return false
+            val fps = if (vFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                runCatching { vFormat.getInteger(MediaFormat.KEY_FRAME_RATE) }.getOrElse { 30 }
+            } else 30
+
+            val encFormat = MediaFormat.createVideoFormat(MimeTypes.VIDEO_H264, width, height).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, (width * height * 4).coerceIn(1_500_000, 12_000_000))
+                setInteger(MediaFormat.KEY_FRAME_RATE, fps.coerceIn(15, 60))
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+
+            encoder = MediaCodec.createEncoderByType(MimeTypes.VIDEO_H264)
+            encoder.configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val inputSurface = encoder.createInputSurface()
+            encoder.start()
+
+            decoder = MediaCodec.createDecoderByType(vMime)
+            decoder.configure(vFormat, inputSurface, null, 0)
+            decoder.start()
+
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val retriever = MediaMetadataRetriever()
+            runCatching {
+                retriever.setDataSource(context, inputUri)
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+                if (rot != null) muxer.setOrientationHint(rot)
+            }
+            runCatching { retriever.release() }
+
+            videoExtractor.selectTrack(vTrack)
+            videoExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+
+            var muxVideoTrack = -1
+            var muxAudioTrack = -1
+            if (aTrack >= 0 && aFormat != null) {
+                val addedAudio = runCatching {
+                    audioExtractor.setDataSource(context, inputUri, null)
+                    audioExtractor.selectTrack(aTrack)
+                    audioExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    muxer.addTrack(aFormat)
+                }.getOrDefault(-1)
+                muxAudioTrack = addedAudio
+            }
+
+            val decInfo = MediaCodec.BufferInfo()
+            val encInfo = MediaCodec.BufferInfo()
+            var inputDone = false
+            var decoderDone = false
+            var encoderDone = false
+
+            fun drainEncoder(endOfStream: Boolean) {
+                if (endOfStream) encoder.signalEndOfInputStream()
+                while (true) {
+                    val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
+                    when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) break
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                muxVideoTrack = muxer.addTrack(encoder.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val outBuf = encoder.getOutputBuffer(outIdx)
+                            if (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                                encInfo.size = 0
+                            }
+                            if (encInfo.size > 0 && outBuf != null && muxerStarted) {
+                                outBuf.position(encInfo.offset)
+                                outBuf.limit(encInfo.offset + encInfo.size)
+                                muxer.writeSampleData(muxVideoTrack, outBuf, encInfo)
+                                onProgress((encInfo.presentationTimeUs.toFloat() / spanUs).coerceIn(0.05f, 0.85f))
+                            }
+                            encoder.releaseOutputBuffer(outIdx, false)
+                            if (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                                encoderDone = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            while (!encoderDone) {
+                if (!inputDone) {
+                    val inIdx = decoder.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = videoExtractor.readSampleData(inBuf, 0)
+                        val sampleTime = videoExtractor.sampleTime
+                        if (sampleSize < 0 || sampleTime > endUs) {
+                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTime, videoExtractor.sampleFlags)
+                            videoExtractor.advance()
+                        }
+                    }
+                }
+
+                if (!decoderDone) {
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000L)
+                    if (outIdx >= 0) {
+                        val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val pts = decInfo.presentationTimeUs
+                        val inRange = decInfo.size > 0 && pts >= startUs && pts <= endUs
+                        if (inRange) {
+                            val normalizedNs = (pts - startUs).coerceAtLeast(0L) * 1000L
+                            decoder.releaseOutputBuffer(outIdx, normalizedNs)
+                        } else {
+                            decoder.releaseOutputBuffer(outIdx, false)
+                        }
+                        if (eos || pts > endUs) {
+                            decoderDone = true
+                            drainEncoder(true)
+                        } else {
+                            drainEncoder(false)
+                        }
+                    } else if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        drainEncoder(false)
+                    }
+                } else {
+                    drainEncoder(true)
+                }
+            }
+
+            if (muxerStarted && muxAudioTrack >= 0) {
+                val aBuf = ByteBuffer.allocateDirect(256 * 1024)
+                val aInfo = MediaCodec.BufferInfo()
+                while (true) {
+                    val size = audioExtractor.readSampleData(aBuf, 0)
+                    if (size < 0) break
+                    val pts = audioExtractor.sampleTime
+                    if (pts > endUs) break
+                    if (pts >= startUs) {
+                        aInfo.offset = 0
+                        aInfo.size = size
+                        aInfo.presentationTimeUs = (pts - startUs).coerceAtLeast(0L)
+                        @Suppress("DEPRECATION")
+                        aInfo.flags = audioExtractor.sampleFlags
+                        aBuf.position(0)
+                        aBuf.limit(size)
+                        muxer.writeSampleData(muxAudioTrack, aBuf, aInfo)
+                    }
+                    audioExtractor.advance()
+                }
+            }
+            return muxerStarted
+        } finally {
+            runCatching { decoder?.stop() }
+            runCatching { decoder?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
         }
     }
 
@@ -532,16 +766,16 @@ class Media3Pipeline(private val context: Context) {
             val builder = Transformer.Builder(context)
             if (videoMimeType != null) builder.setVideoMimeType(videoMimeType)
             if (audioMimeType != null) builder.setAudioMimeType(audioMimeType)
+            val encFactoryBuilder = DefaultEncoderFactory.Builder(context)
+                .setEnableFallback(true)
             if (targetBitrateBps != null && targetBitrateBps > 0 && videoMimeType != null) {
-                val encFactory = DefaultEncoderFactory.Builder(context)
-                    .setRequestedVideoEncoderSettings(
-                        VideoEncoderSettings.Builder()
-                            .setBitrate(targetBitrateBps)
-                            .build()
-                    )
-                    .build()
-                builder.setEncoderFactory(encFactory)
+                encFactoryBuilder.setRequestedVideoEncoderSettings(
+                    VideoEncoderSettings.Builder()
+                        .setBitrate(targetBitrateBps)
+                        .build()
+                )
             }
+            builder.setEncoderFactory(encFactoryBuilder.build())
             if (useWebmMuxer) {
                 builder.setMuxerFactory(WebmMuxerFactory())
             }

@@ -45,7 +45,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.nine.tools.core.common.AppLanguage
-import com.nine.tools.core.common.OperationManager
 import com.nine.tools.core.common.ThemeMode
 import com.nine.tools.core.common.ToolCategory
 import com.nine.tools.core.common.tr
@@ -55,7 +54,6 @@ import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.NineToolsBackground
 import com.nine.tools.core.ui.components.NineToolsBottomBar
-import com.nine.tools.core.ui.components.ProcessingProgressCard
 import com.nine.tools.core.ui.theme.NinePalette
 import com.nine.tools.core.ui.theme.NineToolsTheme
 import com.nine.tools.feature.about.AboutScreen
@@ -88,7 +86,6 @@ class MainActivity : ComponentActivity() {
 private fun NineToolsApp(container: AppContainer) {
     val context = LocalContext.current
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
-    val activeOp by OperationManager.activeOperation.collectAsState()
     val scope = rememberCoroutineScope()
 
     val isDark = when (settings.themeMode) {
@@ -141,32 +138,19 @@ private fun NineToolsApp(container: AppContainer) {
             Scaffold(
                 containerColor = Color.Transparent,
                 topBar = {
-                    Column {
-                        FixedTopBar(
-                            language = settings.language,
-                            isDarkTheme = isDark,
-                            onLanguageChange = { newLang ->
-                                scope.launch { container.settingsRepository.setLanguage(newLang) }
-                            },
-                            onThemeToggle = {
-                                val nextMode = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK
-                                scope.launch { container.settingsRepository.setThemeMode(nextMode) }
-                            },
-                            onFolderClick = { navigateTo(AppRoute.FOLDER_VIEWER) },
-                            onAboutClick = { navigateTo(AppRoute.ABOUT) }
-                        )
-                        activeOp?.let { op ->
-                            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)) {
-                                ProcessingProgressCard(
-                                    progress = op.progress,
-                                    statusText = if (settings.language == AppLanguage.FA) op.titleFa else op.titleEn,
-                                    onCancel = if (op.cancellable) {
-                                        { OperationManager.cancelCurrent() }
-                                    } else null
-                                )
-                            }
-                        }
-                    }
+                    FixedTopBar(
+                        language = settings.language,
+                        isDarkTheme = isDark,
+                        onLanguageChange = { newLang ->
+                            scope.launch { container.settingsRepository.setLanguage(newLang) }
+                        },
+                        onThemeToggle = {
+                            val nextMode = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK
+                            scope.launch { container.settingsRepository.setThemeMode(nextMode) }
+                        },
+                        onFolderClick = { navigateTo(AppRoute.FOLDER_VIEWER) },
+                        onAboutClick = { navigateTo(AppRoute.ABOUT) }
+                    )
                 },
                 bottomBar = {
                     NineToolsBottomBar(

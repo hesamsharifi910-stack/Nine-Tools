@@ -110,13 +110,14 @@ fun NineToolsBackground(
     val topLeftColor = if (isDark) {
         NinePalette.DeepBlueBlob.copy(alpha = 0.72f)
     } else {
-        NinePalette.LightBlueBlob.copy(alpha = 0.36f)
+        NinePalette.LightBlueBlob.copy(alpha = 0.58f)
     }
     val bottomRightColor = if (isDark) {
         NinePalette.DeepGreenBlob.copy(alpha = 0.72f)
     } else {
-        NinePalette.LightGreenBlob.copy(alpha = 0.32f)
+        NinePalette.LightGreenBlob.copy(alpha = 0.52f)
     }
+    val midAlpha = if (isDark) 0.22f else 0.26f
 
     Box(
         modifier = modifier
@@ -126,7 +127,7 @@ fun NineToolsBackground(
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(topLeftColor, topLeftColor.copy(alpha = 0.22f), Color.Transparent),
+                    colors = listOf(topLeftColor, topLeftColor.copy(alpha = midAlpha), Color.Transparent),
                     center = Offset(size.width * 0.10f, size.height * 0.12f),
                     radius = size.maxDimension * 0.58f
                 ),
@@ -135,7 +136,7 @@ fun NineToolsBackground(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(bottomRightColor, bottomRightColor.copy(alpha = 0.20f), Color.Transparent),
+                    colors = listOf(bottomRightColor, bottomRightColor.copy(alpha = midAlpha), Color.Transparent),
                     center = Offset(size.width * 0.90f, size.height * 0.88f),
                     radius = size.maxDimension * 0.62f
                 ),

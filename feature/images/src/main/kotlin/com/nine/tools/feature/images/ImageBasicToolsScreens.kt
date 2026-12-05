@@ -1131,6 +1131,7 @@ fun ImageDimensionChangerScreen(
     val scope = rememberCoroutineScope()
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("image") }
+    var previewBmp by remember { mutableStateOf<Bitmap?>(null) }
     var origW by remember { mutableIntStateOf(0) }
     var origH by remember { mutableIntStateOf(0) }
     var widthStr by remember { mutableStateOf("1080") }
@@ -1143,11 +1144,26 @@ fun ImageDimensionChangerScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             selectedUri = uri
+            previewBmp = null
             fileName = storage.readInputMeta(uri).displayName
             val (w, h) = engine.readImageBounds(uri)
             origW = w; origH = h
             widthStr = w.toString(); heightStr = h.toString()
             opState = OperationState.Idle
+        }
+    }
+
+    LaunchedEffect(selectedUri) {
+        val uri = selectedUri ?: return@LaunchedEffect
+        runCatching {
+            val bmp = engine.decodeSampledBitmap(uri, maxEdge = 900)
+            previewBmp = bmp
+            if (origW <= 0 || origH <= 0) {
+                origW = bmp.width
+                origH = bmp.height
+                widthStr = bmp.width.toString()
+                heightStr = bmp.height.toString()
+            }
         }
     }
 
@@ -1170,6 +1186,20 @@ fun ImageDimensionChangerScreen(
                     Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(tr(lang, "انتخاب تصویر", "Select Photo"))
+                }
+                if (previewBmp != null) {
+                    Spacer(Modifier.height(12.dp))
+                    Image(
+                        bitmap = previewBmp!!.asImageBitmap(),
+                        contentDescription = tr(lang, "پیش‌نمایش ثابت تصویر", "Static photo preview"),
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.20f))
+                            .testTag("dimensions_static_preview")
+                    )
                 }
                 if (selectedUri != null) {
                     Spacer(Modifier.height(10.dp))

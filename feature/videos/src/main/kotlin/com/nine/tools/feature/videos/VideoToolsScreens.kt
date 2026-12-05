@@ -478,15 +478,18 @@ fun VideoTrimmerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing) isRangePreviewActive = false
+                if (!playing && exoPlayer.playbackState != Player.STATE_BUFFERING && !exoPlayer.playWhenReady) {
+                    isRangePreviewActive = false
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     val pDur = exoPlayer.duration
-                    if (pDur != C.TIME_UNSET && pDur > 0L && durationMs <= 1000L) {
+                    if (pDur != C.TIME_UNSET && pDur > 0L && (durationMs <= 1000L || pDur > durationMs)) {
+                        val wasAtDefaultEnd = endMs <= 1000L || endMs == durationMs || endMs > pDur
                         durationMs = pDur
-                        if (endMs <= 1000L || endMs > pDur) {
+                        if (wasAtDefaultEnd) {
                             endMs = pDur
                             endText = pDur.toString()
                         }
@@ -532,7 +535,7 @@ fun VideoTrimmerScreen(
 
     // Enforce selected [startMs, endMs] range whenever previewing or playing
     LaunchedEffect(isPlaying, isRangePreviewActive, startMs, endMs) {
-        while (isPlaying) {
+        while (isPlaying || isRangePreviewActive) {
             val pos = exoPlayer.currentPosition
             playbackPosMs = pos
             if (isRangePreviewActive && pos >= endMs) {

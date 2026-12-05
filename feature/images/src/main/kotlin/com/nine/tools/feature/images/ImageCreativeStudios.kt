@@ -425,6 +425,8 @@ fun FilterStudioScreen(
     val redoStack = remember { mutableStateListOf<FilterAdjustments>() }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
+    var undoBaseline by remember { mutableStateOf<FilterAdjustments?>(null) }
+
     fun pushChange(next: FilterAdjustments) {
         if (next != adj) {
             undoStack.add(adj)
@@ -434,11 +436,30 @@ fun FilterStudioScreen(
         }
     }
 
+    fun beginSliderDrag() {
+        if (undoBaseline == null) {
+            undoBaseline = adj
+        }
+    }
+
+    fun commitSliderDrag() {
+        val base = undoBaseline
+        undoBaseline = null
+        if (base != null && base != adj) {
+            undoStack.add(base)
+            if (undoStack.size > 25) undoStack.removeAt(0)
+            redoStack.clear()
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             selectedUri = uri
             fileName = storage.readInputMeta(uri).displayName
+            basePreview = null
+            filteredPreview = null
             adj = FilterAdjustments()
+            undoBaseline = null
             undoStack.clear(); redoStack.clear()
             opState = OperationState.Idle
         }
@@ -447,14 +468,23 @@ fun FilterStudioScreen(
     LaunchedEffect(selectedUri) {
         val uri = selectedUri ?: return@LaunchedEffect
         runCatching {
-            basePreview = engine.decodeSampledBitmap(uri, maxEdge = 900)
+            val decoded = engine.decodeSampledBitmap(uri, maxEdge = 840)
+            basePreview = decoded
+            filteredPreview = engine.applyFilters(decoded, adj)
+        }.onFailure { err ->
+            opState = OperationState.Error(err.toAppError())
         }
     }
 
     LaunchedEffect(basePreview, adj) {
         val base = basePreview ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(32L)
         runCatching {
             filteredPreview = engine.applyFilters(base, adj)
+        }.onFailure { err ->
+            if (err !is kotlinx.coroutines.CancellationException) {
+                opState = OperationState.Error(err.toAppError())
+            }
         }
     }
 
@@ -560,7 +590,15 @@ fun FilterStudioScreen(
                         if (adj.preset != FilterPreset.NONE) {
                             Spacer(Modifier.height(6.dp))
                             Text(tr(lang, "شدت فیلتر: ${(adj.presetIntensity * 100).roundToInt()}٪", "Preset Intensity: ${(adj.presetIntensity * 100).roundToInt()}%"), style = MaterialTheme.typography.bodySmall)
-                            Slider(value = adj.presetIntensity, onValueChange = { adj = adj.copy(presetIntensity = it) }, valueRange = 0f..1f)
+                            Slider(
+                                value = adj.presetIntensity,
+                                onValueChange = {
+                                    beginSliderDrag()
+                                    adj = adj.copy(presetIntensity = it)
+                                },
+                                onValueChangeFinished = { commitSliderDrag() },
+                                valueRange = 0f..1f
+                            )
                         }
                     }
                 }
@@ -569,18 +607,18 @@ fun FilterStudioScreen(
                     GlassCard(modifier = Modifier.fillMaxWidth()) {
                         Text(tr(lang, "تنظیمات دقیق دستی (۱۲ پارامتر)", "Manual Adjustments (12 Controls)"), style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        FilterSliderRow(tr(lang, "روشنایی (Brightness)", "Brightness"), adj.brightness, -100f..100f) { pushChange(adj.copy(brightness = it)) }
-                        FilterSliderRow(tr(lang, "کنتراست (Contrast)", "Contrast"), adj.contrast, -100f..100f) { pushChange(adj.copy(contrast = it)) }
-                        FilterSliderRow(tr(lang, "اشباع رنگ (Saturation)", "Saturation"), adj.saturation, -100f..100f) { pushChange(adj.copy(saturation = it)) }
-                        FilterSliderRow(tr(lang, "نوردهی (Exposure)", "Exposure"), adj.exposure, -100f..100f) { pushChange(adj.copy(exposure = it)) }
-                        FilterSliderRow(tr(lang, "دمای رنگ (Temperature)", "Temperature"), adj.temperature, -100f..100f) { pushChange(adj.copy(temperature = it)) }
-                        FilterSliderRow(tr(lang, "ته‌رنگ (Tint)", "Tint"), adj.tint, -100f..100f) { pushChange(adj.copy(tint = it)) }
-                        FilterSliderRow(tr(lang, "هایلایت‌ها (Highlights)", "Highlights"), adj.highlights, -100f..100f) { pushChange(adj.copy(highlights = it)) }
-                        FilterSliderRow(tr(lang, "سایه‌ها (Shadows)", "Shadows"), adj.shadows, -100f..100f) { pushChange(adj.copy(shadows = it)) }
-                        FilterSliderRow(tr(lang, "وضوح (Sharpness)", "Sharpness"), adj.sharpness, 0f..100f) { pushChange(adj.copy(sharpness = it)) }
-                        FilterSliderRow(tr(lang, "تاری (Blur)", "Blur"), adj.blur, 0f..25f) { pushChange(adj.copy(blur = it)) }
-                        FilterSliderRow(tr(lang, "وینیِت (Vignette)", "Vignette"), adj.vignette, 0f..100f) { pushChange(adj.copy(vignette = it)) }
-                        FilterSliderRow(tr(lang, "نویز فیلم (Grain)", "Grain"), adj.grain, 0f..100f) { pushChange(adj.copy(grain = it)) }
+                        FilterSliderRow(tr(lang, "روشنایی (Brightness)", "Brightness"), adj.brightness, -100f..100f, { beginSliderDrag(); adj = adj.copy(brightness = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "کنتراست (Contrast)", "Contrast"), adj.contrast, -100f..100f, { beginSliderDrag(); adj = adj.copy(contrast = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "اشباع رنگ (Saturation)", "Saturation"), adj.saturation, -100f..100f, { beginSliderDrag(); adj = adj.copy(saturation = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "نوردهی (Exposure)", "Exposure"), adj.exposure, -100f..100f, { beginSliderDrag(); adj = adj.copy(exposure = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "دمای رنگ (Temperature)", "Temperature"), adj.temperature, -100f..100f, { beginSliderDrag(); adj = adj.copy(temperature = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "ته‌رنگ (Tint)", "Tint"), adj.tint, -100f..100f, { beginSliderDrag(); adj = adj.copy(tint = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "هایلایت‌ها (Highlights)", "Highlights"), adj.highlights, -100f..100f, { beginSliderDrag(); adj = adj.copy(highlights = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "سایه‌ها (Shadows)", "Shadows"), adj.shadows, -100f..100f, { beginSliderDrag(); adj = adj.copy(shadows = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "وضوح (Sharpness)", "Sharpness"), adj.sharpness, 0f..100f, { beginSliderDrag(); adj = adj.copy(sharpness = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "تاری (Blur)", "Blur"), adj.blur, 0f..25f, { beginSliderDrag(); adj = adj.copy(blur = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "وینیِت (Vignette)", "Vignette"), adj.vignette, 0f..100f, { beginSliderDrag(); adj = adj.copy(vignette = it) }, { commitSliderDrag() })
+                        FilterSliderRow(tr(lang, "نویز فیلم (Grain)", "Grain"), adj.grain, 0f..100f, { beginSliderDrag(); adj = adj.copy(grain = it) }, { commitSliderDrag() })
                     }
                 }
 
@@ -600,13 +638,24 @@ fun FilterStudioScreen(
                         val uri = selectedUri ?: return@PrimaryStudioButton
                         scope.launch {
                             val opId = OperationManager.start("فیلتر عکس", "Applying Filters")
-                            opState = OperationState.Processing(0.4f, "در حال اعمال فیلترها...", "Applying filters...")
+                            opState = OperationState.Processing(0.25f, "در حال اعمال فیلترها...", "Applying filters...")
                             try {
-                                val full = engine.decodeSampledBitmap(uri, maxEdge = 3072)
-                                val result = engine.applyFilters(full, adj)
-                                full.recycle()
-                                val bytes = engine.encodeBitmapToBytes(result, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
-                                result.recycle()
+                                val bytes = try {
+                                    val full = engine.decodeSampledBitmap(uri, maxEdge = 2560)
+                                    val result = engine.applyFilters(full, adj)
+                                    if (result !== full && !full.isRecycled) full.recycle()
+                                    val encoded = engine.encodeBitmapToBytes(result, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
+                                    if (!result.isRecycled) result.recycle()
+                                    encoded
+                                } catch (_: OutOfMemoryError) {
+                                    val fallbackBmp = engine.decodeSampledBitmap(uri, maxEdge = 1600)
+                                    val result = engine.applyFilters(fallbackBmp, adj)
+                                    if (result !== fallbackBmp && !fallbackBmp.isRecycled) fallbackBmp.recycle()
+                                    val encoded = engine.encodeBitmapToBytes(result, ImageOutputFormat.JPEG, qualityPreset.jpegQuality)
+                                    if (!result.isRecycled) result.recycle()
+                                    encoded
+                                }
+                                opState = OperationState.Processing(0.85f, "در حال ذخیره خروجی...", "Saving filtered photo...")
                                 val saved = storage.saveBytesToNineTools(
                                     bytes, StorageCategory.IMAGES, "filters",
                                     "${fileName.substringBeforeLast('.')}_filter", "jpg", "image/jpeg"
@@ -643,14 +692,20 @@ private fun FilterSliderRow(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.bodySmall)
             Text("${value.roundToInt()}", style = MaterialTheme.typography.bodySmall, color = NinePalette.CyanAccent)
         }
-        Slider(value = value, onValueChange = onValueChange, valueRange = range)
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = range
+        )
     }
 }
 

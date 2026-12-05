@@ -47,9 +47,9 @@ object NinePalette {
     val DarkSurfaceElevated = Color(0xE615243A)
     val GlassBorderDark = Color(0x389AD9FF)
 
-    // Soft cool slate gray Light Mode palette (no harsh pure-white glare)
-    val LightBlueBlob = Color(0xFF9DB8D9)
-    val LightGreenBlob = Color(0xFF8EC6B3)
+    // Soft cool slate gray Light Mode palette with vibrant blue & green ambient glows
+    val LightBlueBlob = Color(0xFF3B82F6)
+    val LightGreenBlob = Color(0xFF10B981)
     val LightBase = Color(0xFFDCE3EC)
     val LightSurface = Color(0xFFE6ECF3)
     val LightSurfaceElevated = Color(0xFFEDF2F8)

@@ -1,9 +1,12 @@
 package com.nine.tools.core.storage
 
+import android.app.RecoverableSecurityException
 import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
@@ -50,13 +53,28 @@ data class InputFileMeta(
     val extension: String
 )
 
-data class ReadOnlyFileEntry(
+enum class FileEntrySource {
+    SAF,
+    MEDIA_STORE,
+    INTERNAL_FILE
+}
+
+data class FolderFileEntry(
     val name: String,
     val sizeBytes: Long,
     val lastModifiedMs: Long,
     val mimeType: String,
-    val extension: String
+    val extension: String,
+    val uriString: String,
+    val filePath: String? = null,
+    val source: FileEntrySource
 )
+
+sealed interface DeleteFileResult {
+    data object Deleted : DeleteFileResult
+    data class NeedsUserPermission(val intentSender: IntentSender) : DeleteFileResult
+    data object Failed : DeleteFileResult
+}
 
 class NineToolsStorage(
     private val context: Context,
@@ -394,8 +412,47 @@ class NineToolsStorage(
         context.contentResolver.openInputStream(uri)
     }.getOrNull()
 
-    suspend fun listCategoryFiles(category: StorageCategory): List<ReadOnlyFileEntry> = withContext(Dispatchers.IO) {
-        val entries = LinkedHashMap<String, ReadOnlyFileEntry>()
+    suspend fun deleteFolderFile(entry: FolderFileEntry): DeleteFileResult = withContext(Dispatchers.IO) {
+        val uri = runCatching { Uri.parse(entry.uriString) }.getOrNull()
+        when (entry.source) {
+            FileEntrySource.INTERNAL_FILE -> {
+                val deleted = entry.filePath?.let { path ->
+                    runCatching { File(path).delete() }.getOrDefault(false)
+                } ?: false
+                if (deleted) DeleteFileResult.Deleted else DeleteFileResult.Failed
+            }
+            FileEntrySource.SAF -> {
+                if (uri == null) return@withContext DeleteFileResult.Failed
+                val docDeleted = runCatching {
+                    DocumentFile.fromSingleUri(context, uri)?.delete() == true
+                }.getOrDefault(false)
+                if (docDeleted || deleteOutputUri(entry.uriString)) {
+                    DeleteFileResult.Deleted
+                } else {
+                    DeleteFileResult.Failed
+                }
+            }
+            FileEntrySource.MEDIA_STORE -> {
+                if (uri == null) return@withContext DeleteFileResult.Failed
+                try {
+                    val rows = context.contentResolver.delete(uri, null, null)
+                    if (rows > 0) DeleteFileResult.Deleted else DeleteFileResult.Failed
+                } catch (rse: RecoverableSecurityException) {
+                    DeleteFileResult.NeedsUserPermission(rse.userAction.actionIntent.intentSender)
+                } catch (_: SecurityException) {
+                    val sender = runCatching {
+                        MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                    }.getOrNull()
+                    if (sender != null) DeleteFileResult.NeedsUserPermission(sender) else DeleteFileResult.Failed
+                } catch (_: Throwable) {
+                    DeleteFileResult.Failed
+                }
+            }
+        }
+    }
+
+    suspend fun listCategoryFiles(category: StorageCategory): List<FolderFileEntry> = withContext(Dispatchers.IO) {
+        val entries = LinkedHashMap<String, FolderFileEntry>()
 
         // 1. User-selected SAF root `Nine Tools/<Category>`
         val safUriStr = settingsRepository?.currentSafRootUri().orEmpty()
@@ -416,12 +473,14 @@ class NineToolsStorage(
                         val key = "${name.lowercase()}_${doc.length()}"
                         entries.putIfAbsent(
                             key,
-                            ReadOnlyFileEntry(
+                            FolderFileEntry(
                                 name = name,
                                 sizeBytes = doc.length().coerceAtLeast(0L),
                                 lastModifiedMs = doc.lastModified().coerceAtLeast(0L),
                                 mimeType = mime,
-                                extension = ext
+                                extension = ext,
+                                uriString = doc.uri.toString(),
+                                source = FileEntrySource.SAF
                             )
                         )
                     }
@@ -439,6 +498,7 @@ class NineToolsStorage(
                 StorageCategory.APK, StorageCategory.PDF -> MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
             val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
                 MediaStore.MediaColumns.DISPLAY_NAME,
                 MediaStore.MediaColumns.SIZE,
                 MediaStore.MediaColumns.DATE_MODIFIED,
@@ -449,28 +509,33 @@ class NineToolsStorage(
             val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
             val args = arrayOf("%$expectedSegment%")
             cr.query(collection, projection, selection, args, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 while (cursor.moveToNext()) {
+                    val id = if (idCol >= 0) cursor.getLong(idCol) else -1L
                     val name = if (nameCol >= 0) cursor.getString(nameCol) else null
-                    if (name.isNullOrBlank()) continue
+                    if (id < 0L || name.isNullOrBlank()) continue
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                     val modifiedSec = if (dateCol >= 0) cursor.getLong(dateCol).coerceAtLeast(0L) else 0L
                     val ext = name.substringAfterLast('.', "").lowercase()
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null)
                         ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                         ?: "application/octet-stream"
+                    val itemUri = ContentUris.withAppendedId(collection, id)
                     val key = "${name.lowercase()}_$size"
                     entries.putIfAbsent(
                         key,
-                        ReadOnlyFileEntry(
+                        FolderFileEntry(
                             name = name,
                             sizeBytes = size,
                             lastModifiedMs = modifiedSec * 1000L,
                             mimeType = mime,
-                            extension = ext
+                            extension = ext,
+                            uriString = itemUri.toString(),
+                            source = FileEntrySource.MEDIA_STORE
                         )
                     )
                 }
@@ -489,15 +554,21 @@ class NineToolsStorage(
                         val name = file.name
                         val ext = file.extension.lowercase()
                         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                        val providerUri = runCatching {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        }.getOrNull() ?: Uri.fromFile(file)
                         val key = "${name.lowercase()}_${file.length()}"
                         entries.putIfAbsent(
                             key,
-                            ReadOnlyFileEntry(
+                            FolderFileEntry(
                                 name = name,
                                 sizeBytes = file.length().coerceAtLeast(0L),
                                 lastModifiedMs = file.lastModified().coerceAtLeast(0L),
                                 mimeType = mime,
-                                extension = ext
+                                extension = ext,
+                                uriString = providerUri.toString(),
+                                filePath = file.absolutePath,
+                                source = FileEntrySource.INTERNAL_FILE
                             )
                         )
                     }

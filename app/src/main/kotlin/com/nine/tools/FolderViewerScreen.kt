@@ -1,5 +1,10 @@
 package com.nine.tools
 
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,20 +18,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +42,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,15 +56,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.tr
+import com.nine.tools.core.storage.DeleteFileResult
+import com.nine.tools.core.storage.FolderFileEntry
 import com.nine.tools.core.storage.NineToolsStorage
-import com.nine.tools.core.storage.ReadOnlyFileEntry
 import com.nine.tools.core.storage.StorageCategory
 import com.nine.tools.core.ui.components.GlassCard
 import com.nine.tools.core.ui.components.ToolPageHeader
@@ -75,19 +86,90 @@ fun FolderViewerScreen(
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val categories = StorageCategory.entries
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
-    var files by remember { mutableStateOf<List<ReadOnlyFileEntry>>(emptyList()) }
+    var files by remember { mutableStateOf<List<FolderFileEntry>>(emptyList()) }
     var refreshSignal by remember { mutableIntStateOf(0) }
+    var pendingDeleteEntry by remember { mutableStateOf<FolderFileEntry?>(null) }
 
     val selectedCategory = categories[selectedTabIndex]
+
+    val deletePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            refreshSignal++
+            Toast.makeText(
+                context,
+                tr(lang, "فایل حذف شد", "File deleted"),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     LaunchedEffect(selectedCategory, refreshSignal) {
         isLoading = true
         files = runCatching { storage.listCategoryFiles(selectedCategory) }.getOrDefault(emptyList())
         isLoading = false
+    }
+
+    pendingDeleteEntry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEntry = null },
+            title = { Text(tr(lang, "حذف فایل؟", "Delete File?")) },
+            text = {
+                Text(
+                    tr(
+                        lang,
+                        "آیا مطمئن هستید که می‌خواهید «${target.name}» را به‌صورت دائمی حذف کنید؟",
+                        "Are you sure you want to permanently delete \"${target.name}\"?"
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = target
+                        pendingDeleteEntry = null
+                        scope.launch {
+                            when (val res = storage.deleteFolderFile(toDelete)) {
+                                is DeleteFileResult.Deleted -> {
+                                    refreshSignal++
+                                    Toast.makeText(
+                                        context,
+                                        tr(lang, "فایل حذف شد", "File deleted"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                is DeleteFileResult.NeedsUserPermission -> {
+                                    deletePermissionLauncher.launch(
+                                        IntentSenderRequest.Builder(res.intentSender).build()
+                                    )
+                                }
+                                is DeleteFileResult.Failed -> {
+                                    Toast.makeText(
+                                        context,
+                                        tr(lang, "امکان حذف این فایل وجود نداشت", "Unable to delete this file"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = NinePalette.RoseError)
+                ) {
+                    Text(tr(lang, "حذف", "Delete"), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteEntry = null }) {
+                    Text(tr(lang, "انصراف", "Cancel"))
+                }
+            }
+        )
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -97,16 +179,16 @@ fun FolderViewerScreen(
                 .fillMaxSize()
         ) {
             ToolPageHeader(
-                title = tr(lang, "پوشه برنامه (فقط مشاهده)", "App Folder (View Only)"),
+                title = tr(lang, "پوشه برنامه", "App Folder"),
                 onBack = onBack
             )
 
-            // Read-only status bar + path badge + refresh button
+            // Folder path + file count + refresh button
             GlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                borderColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)
+                borderColor = categoryAccent(selectedCategory).copy(alpha = 0.36f)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -118,52 +200,42 @@ fun FolderViewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Visibility,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = tr(lang, "فقط مشاهده", "View Only"),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.tertiary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-
+                        Icon(
+                            imageVector = Icons.Filled.FolderOpen,
+                            contentDescription = null,
+                            tint = categoryAccent(selectedCategory),
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
                             text = "${storageFolderLabel.ifBlank { "Nine Tools/" }}${selectedCategory.folderName}/",
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
 
-                    IconButton(
-                        onClick = { scope.launch { refreshSignal++ } },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("folder_viewer_refresh_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = tr(lang, "بروزرسانی لیست", "Refresh List"),
-                            tint = MaterialTheme.colorScheme.primary
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${files.size}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = categoryAccent(selectedCategory)
                         )
+                        IconButton(
+                            onClick = { refreshSignal++ },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("folder_viewer_refresh_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = tr(lang, "بروزرسانی لیست", "Refresh List"),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
             }
@@ -253,8 +325,27 @@ fun FolderViewerScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(files, key = { "${it.name}_${it.sizeBytes}_${it.lastModifiedMs}" }) { item ->
-                        ReadOnlyFileRow(category = selectedCategory, entry = item)
+                    itemsIndexed(files, key = { _, it -> "${it.uriString}_${it.name}_${it.sizeBytes}" }) { idx, item ->
+                        FolderFileRow(
+                            category = selectedCategory,
+                            entry = item,
+                            index = idx,
+                            lang = lang,
+                            onOpen = {
+                                val intent = storage.openUriIntent(item.uriString, item.mimeType)
+                                val launched = intent?.let {
+                                    runCatching { context.startActivity(it) }.isSuccess
+                                } ?: false
+                                if (!launched) {
+                                    Toast.makeText(
+                                        context,
+                                        tr(lang, "برنامه‌ای برای باز کردن این فایل یافت نشد", "No app found to open this file"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onDelete = { pendingDeleteEntry = item }
+                        )
                     }
                 }
             }
@@ -263,9 +354,13 @@ fun FolderViewerScreen(
 }
 
 @Composable
-private fun ReadOnlyFileRow(
+private fun FolderFileRow(
     category: StorageCategory,
-    entry: ReadOnlyFileEntry
+    entry: FolderFileEntry,
+    index: Int,
+    lang: AppLanguage,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val accent = categoryAccent(category)
     val dateStr = remember(entry.lastModifiedMs) {
@@ -279,12 +374,13 @@ private fun ReadOnlyFileRow(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("folder_file_item"),
+        onClick = onOpen,
         borderColor = accent.copy(alpha = 0.30f)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -349,6 +445,19 @@ private fun ReadOnlyFileRow(
                     )
                 }
             }
+
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("folder_file_delete_$index")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = tr(lang, "حذف فایل", "Delete File"),
+                    tint = NinePalette.RoseError
+                )
+            }
         }
     }
 }
@@ -369,7 +478,7 @@ private fun categoryAccent(category: StorageCategory): Color = when (category) {
     StorageCategory.PDF -> NinePalette.RoseError
 }
 
-private fun categoryTabLabel(category: StorageCategory, lang: com.nine.tools.core.common.AppLanguage): String = when (category) {
+private fun categoryTabLabel(category: StorageCategory, lang: AppLanguage): String = when (category) {
     StorageCategory.IMAGES -> tr(lang, "تصاویر", "Images")
     StorageCategory.VIDEOS -> tr(lang, "ویدئوها", "Videos")
     StorageCategory.MUSIC -> tr(lang, "موسیقی", "Music")

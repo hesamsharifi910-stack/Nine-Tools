@@ -12,8 +12,8 @@ android {
         applicationId = "com.aistudio.ninetools.v9t2k"
         minSdk = 33
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.5"
+        versionCode = 6
+        versionName = "1.5.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -79,14 +79,12 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(project(":core:media"))
     implementation(project(":core:database"))
-    implementation(project(":core:ai"))
 
     implementation(project(":feature:images"))
     implementation(project(":feature:videos"))
     implementation(project(":feature:music"))
     implementation(project(":feature:apk"))
     implementation(project(":feature:pdf"))
-    implementation(project(":feature:ai"))
     implementation(project(":feature:about"))
 
     implementation(libs.androidx.core.ktx)

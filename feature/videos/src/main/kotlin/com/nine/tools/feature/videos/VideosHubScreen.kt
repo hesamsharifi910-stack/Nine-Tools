@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MergeType
@@ -30,7 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.QualityPreset
 import com.nine.tools.core.common.tr
@@ -42,29 +40,24 @@ import com.nine.tools.core.storage.SavedOutput
 import com.nine.tools.core.ui.components.NineAnimatedSwitch
 import com.nine.tools.core.ui.components.ToolCardButton
 import com.nine.tools.core.ui.components.ToolPageHeader
-import com.nine.tools.core.ui.theme.NinePalette
 
 enum class VideoToolRoute(
     val titleFa: String,
     val titleEn: String,
-    val icon: ImageVector,
-    val isAi: Boolean = false
+    val icon: ImageVector
 ) {
     CONVERT("تغییر فرمت", "Converter", Icons.Filled.SwapHoriz),
     EXTRACT_AUDIO("ویدئو به صوت", "To Audio", Icons.Filled.AudioFile),
     TRIM("برش ویدئو", "Trimmer", Icons.Filled.ContentCut),
     METADATA("اطلاعات ویدئو", "Metadata", Icons.Filled.Info),
-    MERGE("ادغام ویدئو", "Merger", Icons.Filled.MergeType),
-    AI_SUBTITLE("زیرنویس هوشمند", "AI Subtitles", Icons.Filled.ClosedCaption, true)
+    MERGE("ادغام ویدئو", "Merger", Icons.Filled.MergeType)
 }
 
 @Composable
 fun VideosFeatureRoot(
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
-    aiServiceManager: AiServiceManager,
     defaultQuality: QualityPreset,
-    onOpenAiGuide: () -> Unit,
     onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -114,8 +107,7 @@ fun VideosFeatureRoot(
                         ToolCardButton(
                             title = tr(lang, tool.titleFa, tool.titleEn),
                             icon = tool.icon,
-                            accent = if (tool.isAi) NinePalette.EmeraldAccent else Color(0xFF60A5FA),
-                            badge = if (tool.isAi) "AI ≤60s" else null,
+                            accent = Color(0xFF60A5FA),
                             testTag = "video_tool_${tool.name.lowercase()}",
                             modifier = Modifier.animateItem(),
                             onClick = { activeTool = tool }
@@ -136,7 +128,6 @@ fun VideosFeatureRoot(
                     VideoToolRoute.TRIM -> VideoTrimmerScreen(media3, storage, historyRepository, openSaved, shareSaved)
                     VideoToolRoute.METADATA -> VideoMetadataScreen(media3, storage, historyRepository, openSaved, shareSaved)
                     VideoToolRoute.MERGE -> VideoMergerScreen(media3, storage, historyRepository, openSaved, shareSaved)
-                    VideoToolRoute.AI_SUBTITLE -> AiVideoSubtitleScreen(media3, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
                 }
             }
         }

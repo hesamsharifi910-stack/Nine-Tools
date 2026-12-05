@@ -1,9 +1,5 @@
 package com.nine.tools.feature.videos
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.graphics.Color as AndroidColor
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -32,8 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MergeType
@@ -42,8 +36,6 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material.icons.filled.VpnKey
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,8 +71,6 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import com.nine.tools.core.ai.AiPromptTemplates
-import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.AppError
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.LocalAppLanguage
@@ -94,8 +83,6 @@ import com.nine.tools.core.database.HistoryRepository
 import com.nine.tools.core.media.AudioOutputFormat
 import com.nine.tools.core.media.AudioPcmEngine
 import com.nine.tools.core.media.Media3Pipeline
-import com.nine.tools.core.media.SubtitleBurnInStyle
-import com.nine.tools.core.media.SubtitleCue
 import com.nine.tools.core.media.VideoFileInfo
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
@@ -1023,295 +1010,4 @@ fun VideoMergerScreen(
             }
         }
     }
-}
-
-@Composable
-fun AiVideoSubtitleScreen(
-    media3: Media3Pipeline,
-    storage: NineToolsStorage,
-    historyRepository: HistoryRepository,
-    aiServiceManager: AiServiceManager,
-    onOpenAiGuide: () -> Unit,
-    onOpenOutput: (SavedOutput) -> Unit,
-    onShareOutput: (SavedOutput) -> Unit
-) {
-    val lang = LocalAppLanguage.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var fileName by remember { mutableStateOf("") }
-    var videoInfo by remember { mutableStateOf<VideoFileInfo?>(null) }
-    var targetSubLang by remember { mutableStateOf("Persian (فارسی)") }
-    val cues = remember { mutableStateListOf<SubtitleCue>() }
-    var fontSizeSp by remember { mutableFloatStateOf(26f) }
-    var subTextColor by remember { mutableIntStateOf(AndroidColor.WHITE) }
-    var bottomMargin by remember { mutableFloatStateOf(0.12f) }
-    var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
-    val hasKey = aiServiceManager.keyStore.hasKeyFlow.collectAsState().value
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            selectedUri = uri
-            fileName = storage.readInputMeta(uri).displayName
-            cues.clear()
-            opState = OperationState.Idle
-            scope.launch(Dispatchers.IO) {
-                val info = runCatching { media3.inspectVideo(uri) }.getOrNull()
-                videoInfo = info
-                if (info != null && info.durationMs > 60_000L) {
-                    opState = OperationState.Error(AppError.DurationLimitExceeded(60))
-                }
-            }
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (!hasKey) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.VpnKey, contentDescription = null, tint = NinePalette.AmberAccent, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = tr(lang, "برای تولید زیرنویس هوشمند کلید Gemini را وارد کنید.", "Enter your Gemini API key to generate AI subtitles."),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onOpenAiGuide, modifier = Modifier.fillMaxWidth()) {
-                        Text(tr(lang, "تنظیم کلید Gemini API", "Configure Gemini API Key"))
-                    }
-                }
-            }
-        }
-
-        item {
-            OutlinedButton(
-                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                modifier = Modifier.fillMaxWidth().testTag("pick_video_subtitle")
-            ) {
-                Icon(Icons.Filled.VideoLibrary, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(tr(lang, "انتخاب ویدئو (حداکثر ۶۰ ثانیه)", "Select Video (Max 60s)"))
-            }
-        }
-
-        videoInfo?.let { info ->
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "$fileName • ${FormatUtils.formatDurationMs(info.durationMs)} • ${info.width}×${info.height}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (info.durationMs <= 60_000L) NinePalette.EmeraldAccent else NinePalette.RoseError
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Persian (فارسی)", "English", "Same as Spoken Language").forEach { l ->
-                            FilterChip(selected = targetSubLang == l, onClick = { targetSubLang = l }, label = { Text(l) })
-                        }
-                    }
-                }
-            }
-
-            if (info.durationMs <= 60_000L) {
-                item {
-                    PrimaryStudioButton(
-                        text = tr(lang, "تولید زیرنویس زمان‌بندی‌شده با AI", "Generate AI Subtitles"),
-                        icon = Icons.Filled.ClosedCaption,
-                        enabled = hasKey && opState !is OperationState.Processing,
-                        testTag = "generate_subtitles_button"
-                    ) {
-                        val uri = selectedUri ?: return@PrimaryStudioButton
-                        scope.launch {
-                            val opId = OperationManager.start("تولید زیرنویس هوشمند", "Generating AI Subtitles")
-                            val tempAudio = storage.createTempWorkFile("sub_aud_", "m4a")
-                            opState = OperationState.Processing(0.25f, "استخراج صدای ویدئو...", "Extracting video audio...")
-                            try {
-                                media3.extractAudioOnly(uri, tempAudio) {}
-                                val audioBytes = tempAudio.readBytes()
-                                opState = OperationState.Processing(0.6f, "تولید زیرنویس با Gemini...", "Transcribing & timing cues...")
-                                val prompt = AiPromptTemplates.videoSubtitleInstruction(targetSubLang)
-                                val res = aiServiceManager.generateText(prompt, listOf("audio/mp4" to audioBytes))
-                                res.fold(
-                                    onSuccess = { srtRaw ->
-                                        val parsed = parseSrtToCues(srtRaw)
-                                        cues.clear()
-                                        cues.addAll(parsed)
-                                        opState = OperationState.Idle
-                                    },
-                                    onFailure = { t -> opState = OperationState.Error(aiServiceManager.toAppError(t)) }
-                                )
-                            } catch (t: Throwable) {
-                                opState = OperationState.Error(t.toAppError())
-                            } finally {
-                                tempAudio.delete()
-                                OperationManager.finish(opId)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (cues.isNotEmpty()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(tr(lang, "ویرایش متن زیرنویس‌ها (${cues.size})", "Edit Subtitle Cues (${cues.size})"), style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    cues.forEachIndexed { idx, cue ->
-                        OutlinedTextField(
-                            value = cue.text,
-                            onValueChange = { txt -> cues[idx] = cue.copy(text = txt) },
-                            label = { Text("${FormatUtils.formatDurationMs(cue.startMs)} → ${FormatUtils.formatDurationMs(cue.endMs)}") },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(tr(lang, "سبک بصری برای Burn-in", "Burn-In Subtitle Style"), style = MaterialTheme.typography.titleMedium)
-                    Text(tr(lang, "اندازه فونت: ${fontSizeSp.roundToInt()} sp", "Font Size: ${fontSizeSp.roundToInt()} sp"), style = MaterialTheme.typography.bodySmall)
-                    Slider(value = fontSizeSp, onValueChange = { fontSizeSp = it }, valueRange = 16f..48f)
-                    Text(tr(lang, "فاصله از پایین: ${(bottomMargin * 100).roundToInt()}٪", "Bottom Position: ${(bottomMargin * 100).roundToInt()}%"), style = MaterialTheme.typography.bodySmall)
-                    Slider(value = bottomMargin, onValueChange = { bottomMargin = it }, valueRange = 0.05f..0.45f)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(AndroidColor.WHITE to "White", AndroidColor.YELLOW to "Yellow", AndroidColor.CYAN to "Cyan").forEach { (c, lbl) ->
-                            FilterChip(selected = subTextColor == c, onClick = { subTextColor = c }, label = { Text(lbl) })
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    val srt = buildSrtString(cues)
-                                    val saved = storage.saveBytesToNineTools(srt.toByteArray(), StorageCategory.VIDEOS, "subtitles", "${fileName.substringBeforeLast('.')}_sub", "srt", "application/x-subrip")
-                                    historyRepository.recordSuccess(ToolCategory.VIDEOS.id, "خروجی SRT", "Export SRT", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
-                                    opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "فایل SRT ذخیره شد", "SRT saved")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("SRT") }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    val vtt = buildVttString(cues)
-                                    val saved = storage.saveBytesToNineTools(vtt.toByteArray(), StorageCategory.VIDEOS, "subtitles", "${fileName.substringBeforeLast('.')}_sub", "vtt", "text/vtt")
-                                    historyRepository.recordSuccess(ToolCategory.VIDEOS.id, "خروجی VTT", "Export VTT", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
-                                    opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "فایل VTT ذخیره شد", "VTT saved")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("VTT") }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    PrimaryStudioButton(
-                        text = tr(lang, "درج دائمی زیرنویس روی ویدئو (Burn-in)", "Burn Subtitles into Video"),
-                        icon = Icons.Filled.Save,
-                        enabled = opState !is OperationState.Processing,
-                        testTag = "burn_subtitles_button"
-                    ) {
-                        val uri = selectedUri ?: return@PrimaryStudioButton
-                        val info = videoInfo ?: return@PrimaryStudioButton
-                        scope.launch {
-                            val opId = OperationManager.start("درج زیرنویس", "Burning Subtitles")
-                            val tempOut = storage.createTempWorkFile("vsub_", "mp4")
-                            opState = OperationState.Processing(0.1f, "در حال درج دائمی زیرنویس...", "Burning subtitles...")
-                            try {
-                                media3.burnSubtitlesIntoVideo(
-                                    inputUri = uri,
-                                    outputFile = tempOut,
-                                    videoWidth = info.width,
-                                    videoHeight = info.height,
-                                    cues = cues.toList(),
-                                    style = SubtitleBurnInStyle(
-                                        fontSizeSp = fontSizeSp,
-                                        textColor = subTextColor,
-                                        bottomMarginRatio = bottomMargin
-                                    )
-                                ) { p ->
-                                    opState = OperationState.Processing(p, "درج زیرنویس ${(p * 100).roundToInt()}%...", "Burning ${(p * 100).roundToInt()}%...")
-                                }
-                                val saved = storage.saveFileToNineTools(
-                                    tempOut, StorageCategory.VIDEOS, "subtitles",
-                                    "${fileName.substringBeforeLast('.')}_subtitled", "mp4", "video/mp4"
-                                )
-                                historyRepository.recordSuccess(ToolCategory.VIDEOS.id, "درج دائمی زیرنویس", "Burn-in Subtitles", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
-                                opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "ویدئو با زیرنویس دائمی ذخیره شد", "Subtitled video saved")
-                            } catch (t: Throwable) {
-                                opState = OperationState.Error(t.toAppError())
-                            } finally {
-                                tempOut.delete()
-                                OperationManager.finish(opId)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            when (val st = opState) {
-                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
-                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
-                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
-                OperationState.Idle -> Unit
-            }
-        }
-    }
-}
-
-private fun parseSrtToCues(raw: String): List<SubtitleCue> {
-    val clean = raw.replace("```srt", "").replace("```", "").trim()
-    val blocks = clean.split(Regex("\\r?\\n\\r?\\n"))
-    val result = mutableListOf<SubtitleCue>()
-    val timeRegex = Regex("(\\d{2}):(\\d{2}):(\\d{2})[,.](\\d{3})\\s*-->\\s*(\\d{2}):(\\d{2}):(\\d{2})[,.](\\d{3})")
-    blocks.forEachIndexed { idx, block ->
-        val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
-        val timeLineIdx = lines.indexOfFirst { timeRegex.containsMatchIn(it) }
-        if (timeLineIdx >= 0) {
-            val m = timeRegex.find(lines[timeLineIdx])!!
-            val sMs = (m.groupValues[1].toLong() * 3600 + m.groupValues[2].toLong() * 60 + m.groupValues[3].toLong()) * 1000 + m.groupValues[4].toLong()
-            val eMs = (m.groupValues[5].toLong() * 3600 + m.groupValues[6].toLong() * 60 + m.groupValues[7].toLong()) * 1000 + m.groupValues[8].toLong()
-            val text = lines.drop(timeLineIdx + 1).joinToString("\n")
-            if (text.isNotBlank()) {
-                result.add(SubtitleCue(idx + 1, sMs, eMs, text))
-            }
-        }
-    }
-    return result
-}
-
-private fun buildSrtString(cues: List<SubtitleCue>): String = buildString {
-    cues.forEachIndexed { idx, c ->
-        append(idx + 1).append('\n')
-        append(formatSrtTime(c.startMs)).append(" --> ").append(formatSrtTime(c.endMs)).append('\n')
-        append(c.text).append("\n\n")
-    }
-}
-
-private fun buildVttString(cues: List<SubtitleCue>): String = buildString {
-    append("WEBVTT\n\n")
-    cues.forEachIndexed { idx, c ->
-        append(idx + 1).append('\n')
-        append(formatSrtTime(c.startMs).replace(',', '.')).append(" --> ").append(formatSrtTime(c.endMs).replace(',', '.')).append('\n')
-        append(c.text).append("\n\n")
-    }
-}
-
-private fun formatSrtTime(ms: Long): String {
-    val totalMs = ms.coerceAtLeast(0L)
-    val remMs = totalMs % 1000
-    val totalSec = totalMs / 1000
-    val sec = totalSec % 60
-    val min = (totalSec / 60) % 60
-    val hr = totalSec / 3600
-    return String.format("%02d:%02d:%02d,%03d", hr, min, sec, remMs)
 }

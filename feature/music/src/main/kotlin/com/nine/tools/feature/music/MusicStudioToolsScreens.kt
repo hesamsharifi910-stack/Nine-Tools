@@ -1,8 +1,5 @@
 package com.nine.tools.feature.music
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,17 +26,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VpnKey
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -78,8 +70,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import com.nine.tools.core.ai.AiPromptTemplates
-import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.OperationManager
@@ -791,213 +781,6 @@ fun AudioSpeedScreen(
                     } finally {
                         tempOut.delete()
                         OperationManager.finish(opId)
-                    }
-                }
-            }
-        }
-
-        item {
-            when (val st = opState) {
-                is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang))
-                is OperationState.Success -> OutputResultCard(st.message(lang), st.outputPath, { onOpenOutput(st.data) }, { onShareOutput(st.data) })
-                is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
-                OperationState.Idle -> Unit
-            }
-        }
-    }
-}
-
-@Composable
-fun AiAudioToTextScreen(
-    pcmEngine: AudioPcmEngine,
-    storage: NineToolsStorage,
-    historyRepository: HistoryRepository,
-    aiServiceManager: AiServiceManager,
-    onOpenAiGuide: () -> Unit,
-    onOpenOutput: (SavedOutput) -> Unit,
-    onShareOutput: (SavedOutput) -> Unit
-) {
-    val lang = LocalAppLanguage.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var fileName by remember { mutableStateOf("") }
-    var songTitleHint by remember { mutableStateOf("") }
-    var userOwnedSpeechMode by remember { mutableStateOf(true) }
-    var resultText by remember { mutableStateOf("") }
-    var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
-    val hasKey = aiServiceManager.keyStore.hasKeyFlow.collectAsState().value
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            selectedUri = uri
-            fileName = storage.readInputMeta(uri).displayName
-            resultText = ""
-            opState = OperationState.Idle
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (!hasKey) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.VpnKey, contentDescription = null, tint = NinePalette.AmberAccent, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = tr(lang, "برای تبدیل صوت به متن کلید Gemini API را تنظیم کنید.", "Configure your Gemini API key to transcribe audio."),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = onOpenAiGuide, modifier = Modifier.fillMaxWidth()) {
-                        Text(tr(lang, "تنظیم کلید Gemini API", "Configure Gemini API Key"))
-                    }
-                }
-            }
-        }
-
-        item {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = userOwnedSpeechMode,
-                        onClick = { userOwnedSpeechMode = true },
-                        label = { Text(tr(lang, "صوت شخصی / گفتار", "Speech Transcribe")) }
-                    )
-                    FilterChip(
-                        selected = !userOwnedSpeechMode,
-                        onClick = { userOwnedSpeechMode = false },
-                        label = { Text(tr(lang, "تحلیل و خلاصه آهنگ", "Music Analysis")) }
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = { picker.launch(arrayOf("audio/*")) },
-                    modifier = Modifier.fillMaxWidth().testTag("pick_audio_ai_text")
-                ) {
-                    Icon(Icons.Filled.AudioFile, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (fileName.isBlank()) tr(lang, "انتخاب فایل صوتی", "Select Audio File") else fileName)
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = songTitleHint,
-                    onValueChange = { songTitleHint = it },
-                    label = { Text(tr(lang, "نام آهنگ یا موضوع (اختیاری)", "Song Title or Topic (Optional)")) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-
-        item {
-            PrimaryStudioButton(
-                text = tr(lang, "تحلیل و تبدیل صوت به متن", "Process Audio with AI"),
-                icon = Icons.Filled.GraphicEq,
-                enabled = hasKey && (selectedUri != null || songTitleHint.isNotBlank()) && opState !is OperationState.Processing,
-                testTag = "run_ai_audio_text_button"
-            ) {
-                scope.launch {
-                    val opId = OperationManager.start("صوت به متن AI", "AI Audio to Text")
-                    opState = OperationState.Processing(0.30f, "آماده‌سازی صوت...", "Preparing audio for Gemini...")
-                    try {
-                        val parts = if (selectedUri != null) {
-                            val uri = selectedUri!!
-                            val meta = storage.readInputMeta(uri)
-                            val temp = storage.copyUriToTempFile(uri, "ai_aud_", meta.extension)
-                            try {
-                                val rawSize = temp.length()
-                                if (rawSize > 15L * 1024L * 1024L) {
-                                    // Compress large audio cleanly to speech-optimized 16 kHz mono M4A so Gemini inline payload succeeds
-                                    opState = OperationState.Processing(0.35f, "فشرده‌سازی صوت حجیم...", "Compressing large audio...")
-                                    val tempPcm = storage.createTempWorkFile("ai_pcm_", "pcm")
-                                    val tempM4a = storage.createTempWorkFile("ai_opt_", "m4a")
-                                    try {
-                                        pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = 16000, targetChannels = 1)
-                                        pcmEngine.encodePcmToFormat(
-                                            pcmFile = tempPcm,
-                                            outFile = tempM4a,
-                                            outputFormat = AudioOutputFormat.M4A,
-                                            sampleRate = 16000,
-                                            channels = 1,
-                                            bitrateBps = 48_000
-                                        )
-                                        listOf("audio/mp4" to tempM4a.readBytes())
-                                    } finally {
-                                        tempPcm.delete()
-                                        tempM4a.delete()
-                                    }
-                                } else {
-                                    listOf((meta.mimeType.ifBlank { "audio/mpeg" }) to temp.readBytes())
-                                }
-                            } finally {
-                                temp.delete()
-                            }
-                        } else emptyList()
-
-                        opState = OperationState.Processing(0.65f, "ارسال و تحلیل با Gemini...", "Analyzing with Gemini...")
-                        val prompt = AiPromptTemplates.audioToTextInstruction(userOwnedSpeechMode, songTitleHint)
-                        val res = aiServiceManager.generateText(prompt, parts)
-                        res.fold(
-                            onSuccess = { txt ->
-                                resultText = txt
-                                opState = OperationState.Idle
-                            },
-                            onFailure = { t -> opState = OperationState.Error(aiServiceManager.toAppError(t)) }
-                        )
-                    } catch (t: Throwable) {
-                        opState = OperationState.Error(aiServiceManager.toAppError(t))
-                    } finally {
-                        OperationManager.finish(opId)
-                    }
-                }
-            }
-        }
-
-        if (resultText.isNotBlank()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = resultText,
-                        onValueChange = { resultText = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 5
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Transcript", resultText))
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "کپی", "Copy"))
-                        }
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    val base = fileName.substringBeforeLast('.').ifBlank { "audio_text" }
-                                    val saved = storage.saveBytesToNineTools(
-                                        resultText.toByteArray(), StorageCategory.MUSIC, "transcription",
-                                        "${base}_transcript", "txt", "text/plain"
-                                    )
-                                    historyRepository.recordSuccess(ToolCategory.MUSIC.id, "صوت به متن AI", "AI Audio to Text", fileName.ifBlank { songTitleHint }, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
-                                    opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "متن در پوشه transcription ذخیره شد", "Transcript saved")
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr(lang, "ذخیره TXT", "Save TXT"))
-                        }
                     }
                 }
             }

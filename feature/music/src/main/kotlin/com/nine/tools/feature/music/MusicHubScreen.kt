@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Speed
@@ -30,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.QualityPreset
 import com.nine.tools.core.common.tr
@@ -48,25 +46,21 @@ import com.nine.tools.core.ui.theme.NinePalette
 enum class MusicToolRoute(
     val titleFa: String,
     val titleEn: String,
-    val icon: ImageVector,
-    val isAi: Boolean = false
+    val icon: ImageVector
 ) {
     CONVERT("تغییر فرمت", "Converter", Icons.Filled.SwapHoriz),
     METADATA("اطلاعات آهنگ", "Tag Editor", Icons.Filled.Info),
     COVER("تغییر کاور", "Album Art", Icons.Filled.Album),
     TRIM("برش موسیقی", "Trimmer", Icons.Filled.ContentCut),
     MIXER("ریمیکس و ادغام", "Remix & Mix", Icons.Filled.LibraryMusic),
-    SPEED("تغییر سرعت", "Speed (0.5x–10x)", Icons.Filled.Speed),
-    AI_TRANSCRIBE("صوت به متن", "Audio to Text", Icons.Filled.GraphicEq, true)
+    SPEED("تغییر سرعت", "Speed (0.5x–10x)", Icons.Filled.Speed)
 }
 
 @Composable
 fun MusicFeatureRoot(
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
-    aiServiceManager: AiServiceManager,
     defaultQuality: QualityPreset,
-    onOpenAiGuide: () -> Unit,
     onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -117,8 +111,7 @@ fun MusicFeatureRoot(
                         ToolCardButton(
                             title = tr(lang, tool.titleFa, tool.titleEn),
                             icon = tool.icon,
-                            accent = if (tool.isAi) NinePalette.CyanAccent else NinePalette.EmeraldAccent,
-                            badge = if (tool.isAi) "AI" else null,
+                            accent = NinePalette.EmeraldAccent,
                             testTag = "music_tool_${tool.name.lowercase()}",
                             modifier = Modifier.animateItem(),
                             onClick = { activeTool = tool }
@@ -140,7 +133,6 @@ fun MusicFeatureRoot(
                     MusicToolRoute.TRIM -> AudioTrimmerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
                     MusicToolRoute.MIXER -> AudioMixerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
                     MusicToolRoute.SPEED -> AudioSpeedScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)
-                    MusicToolRoute.AI_TRANSCRIBE -> AiAudioToTextScreen(pcmEngine, storage, historyRepository, aiServiceManager, onOpenAiGuide, openSaved, shareSaved)
                 }
             }
         }

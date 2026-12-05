@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -216,32 +215,15 @@ fun GlassCard(
 fun FixedTopBar(
     language: AppLanguage,
     isDarkTheme: Boolean,
-    isAiConnected: Boolean,
     onLanguageChange: (AppLanguage) -> Unit,
     onThemeToggle: () -> Unit,
-    onAiClick: () -> Unit,
     onFolderClick: () -> Unit,
     onAboutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val aiStatusColor by animateColorAsState(
-        targetValue = when {
-            isAiConnected && isDarkTheme -> NinePalette.EmeraldAccent
-            isAiConnected -> NinePalette.EmeraldLightMode
-            isDarkTheme -> NinePalette.RoseError
-            else -> NinePalette.RoseErrorLightMode
-        },
-        animationSpec = tween(180),
-        label = "topBarAiStatusColor"
-    )
-    val aiDescription = if (isAiConnected) {
-        tr(language, "هوش مصنوعی متصل است", "AI API Connected")
-    } else {
-        tr(language, "هوش مصنوعی متصل نیست — ورود کلید API", "AI API Disconnected — Configure Key")
-    }
     val folderDesc = tr(language, "مشاهده پوشه برنامه", "View App Folder")
 
-    // Keep Left=[About, Theme, AI, Folder], Center=[Fa | EN], Right=Nine Tools anchored across RTL/LTR
+    // Keep Left=[About, Theme, Folder], Center=[Fa | EN], Right=Nine Tools anchored across RTL/LTR
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Surface(
             modifier = modifier.fillMaxWidth(),
@@ -256,7 +238,7 @@ fun FixedTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Left cluster: Uniform circular About + Theme Moon/Sun + Red/Green AI buttons
+                // Left cluster: Uniform circular About + Theme Moon/Sun + Folder Viewer buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -317,29 +299,7 @@ fun FixedTopBar(
                         }
                     }
 
-                    // Round AI button matching About/Theme: Green when connected, Red when disconnected
-                    Surface(
-                        onClick = onAiClick,
-                        shape = CircleShape,
-                        color = aiStatusColor.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, aiStatusColor.copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .size(38.dp)
-                            .semantics { contentDescription = aiDescription }
-                            .testTag("top_bar_ai_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "AI",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.sp,
-                                color = aiStatusColor
-                            )
-                        }
-                    }
-
-                    // Round Read-Only Folder Viewer button right next to AI
+                    // Round Read-Only Folder Viewer button
                     Surface(
                         onClick = onFolderClick,
                         shape = CircleShape,

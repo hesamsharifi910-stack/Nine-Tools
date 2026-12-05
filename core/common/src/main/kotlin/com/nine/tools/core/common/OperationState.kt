@@ -37,13 +37,6 @@ sealed interface AppError {
         override val messageEn: String = "Operation was cancelled by user."
     ) : AppError
 
-    data class ApiError(
-        val code: Int? = null,
-        val detail: String = "",
-        override val messageFa: String = "خطای سرویس هوش مصنوعی${if (code != null) " ($code)" else ""}: $detail",
-        override val messageEn: String = "AI service error${if (code != null) " ($code)" else ""}: $detail"
-    ) : AppError
-
     data class StorageError(
         val detail: String = "",
         override val messageFa: String = "خطا در ذخیره‌سازی خروجی: $detail",

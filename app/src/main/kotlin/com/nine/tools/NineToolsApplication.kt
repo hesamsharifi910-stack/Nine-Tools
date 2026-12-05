@@ -1,8 +1,6 @@
 package com.nine.tools
 
 import android.app.Application
-import com.nine.tools.core.ai.AiServiceManager
-import com.nine.tools.core.ai.SecureApiKeyStore
 import com.nine.tools.core.database.HistoryRepository
 import com.nine.tools.core.database.NineToolsDatabase
 import com.nine.tools.core.storage.NineToolsStorage
@@ -14,8 +12,6 @@ class AppContainer(application: Application) {
     val storage: NineToolsStorage by lazy { NineToolsStorage(application, settingsRepository) }
     val database: NineToolsDatabase by lazy { NineToolsDatabase.getInstance(application) }
     val historyRepository: HistoryRepository by lazy { HistoryRepository(database.historyDao()) }
-    val secureApiKeyStore: SecureApiKeyStore by lazy { SecureApiKeyStore(application) }
-    val aiServiceManager: AiServiceManager by lazy { AiServiceManager(application, secureApiKeyStore) }
 }
 
 class NineToolsApplication : Application() {

@@ -66,7 +66,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.nine.tools.core.ai.AiServiceManager
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.LocalAppLanguage
 import com.nine.tools.core.common.OperationManager
@@ -116,13 +115,12 @@ private val PdfRoseAccent = Color(0xFFFB7185)
 fun PdfFeatureRoot(
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
-    aiServiceManager: AiServiceManager,
     onToolActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
-    val engine = remember(context, aiServiceManager) { PdfEngine(context, storage, aiServiceManager) }
+    val engine = remember(context) { PdfEngine(context, storage) }
     var activeTool by remember { mutableStateOf<PdfToolRoute?>(null) }
 
     LaunchedEffect(activeTool) {
@@ -209,7 +207,6 @@ private fun PdfToWordScreen(
     var tempFile by remember { mutableStateOf<File?>(null) }
     var docInfo by remember { mutableStateOf<PdfDocInfo?>(null) }
     var baseName by remember { mutableStateOf("") }
-    var useAiOcr by remember { mutableStateOf(false) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -254,22 +251,6 @@ private fun PdfToWordScreen(
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(tr(lang, "فعال‌سازی OCR هوش مصنوعی (صفحات اسکن‌شده)", "Enable Gemini AI OCR (Scanned PDFs)"))
-                            Text(
-                                tr(lang, "نیازمند کلید API و اینترنت (حداکثر ۱۲ صفحه اول)", "Requires Gemini API key & internet (up to first 12 pages)"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(checked = useAiOcr, onCheckedChange = { useAiOcr = it })
-                    }
-                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = tr(
                             lang,
@@ -294,7 +275,7 @@ private fun PdfToWordScreen(
                             val opId = OperationManager.start("تبدیل PDF به Word", "PDF to DOCX", coroutineContext[Job])
                             opState = OperationState.Processing(0f, tr(lang, "در حال استخراج و ساخت DOCX...", "Building DOCX document..."))
                             try {
-                                val out = engine.exportPdfToDocx(src, baseName, useAiOcr) { p ->
+                                val out = engine.exportPdfToDocx(src, baseName) { p ->
                                     OperationManager.updateProgress(opId, p)
                                     opState = OperationState.Processing(p, tr(lang, "در حال تبدیل صفحات...", "Converting pages..."))
                                 }
@@ -514,7 +495,6 @@ private fun PdfToTxtScreen(
     val scope = rememberCoroutineScope()
     var tempFile by remember { mutableStateOf<File?>(null) }
     var baseName by remember { mutableStateOf("") }
-    var useAiOcr by remember { mutableStateOf(true) }
     var extractedText by remember { mutableStateOf("") }
     var opState by remember { mutableStateOf<OperationState<SavedOutput?>>(OperationState.Idle) }
 
@@ -551,19 +531,6 @@ private fun PdfToTxtScreen(
 
         if (tempFile != null) {
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(tr(lang, "استفاده از OCR هوش مصنوعی برای صفحات بدون متن", "Use Gemini AI OCR for scanned pages"), modifier = Modifier.weight(1f))
-                        Switch(checked = useAiOcr, onCheckedChange = { useAiOcr = it })
-                    }
-                }
-            }
-
-            item {
                 PrimaryStudioButton(
                     text = tr(lang, "استخراج متن و ذخیره فایل TXT", "Extract Text & Save TXT"),
                     icon = Icons.Filled.TextSnippet,
@@ -575,7 +542,7 @@ private fun PdfToTxtScreen(
                             val opId = OperationManager.start("تبدیل PDF به TXT", "PDF to TXT", coroutineContext[Job])
                             opState = OperationState.Processing(0f, tr(lang, "در حال استخراج متن صفحات...", "Extracting text..."))
                             try {
-                                val (txt, saved) = engine.extractPdfToText(src, baseName, useAiOcr, lang, saveToFile = true) { p ->
+                                val (txt, saved) = engine.extractPdfToText(src, baseName, saveToFile = true) { p ->
                                     OperationManager.updateProgress(opId, p)
                                     opState = OperationState.Processing(p, tr(lang, "در حال خواندن صفحات...", "Reading pages..."))
                                 }

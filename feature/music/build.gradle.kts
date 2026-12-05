@@ -20,7 +20,6 @@ dependencies {
     implementation(project(":core:storage"))
     implementation(project(":core:media"))
     implementation(project(":core:database"))
-    implementation(project(":core:ai"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

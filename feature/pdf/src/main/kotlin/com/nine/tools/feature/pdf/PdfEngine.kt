@@ -15,8 +15,6 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.exifinterface.media.ExifInterface
-import com.nine.tools.core.ai.AiServiceManager
-import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
 import com.nine.tools.core.storage.StorageCategory
@@ -135,8 +133,7 @@ enum class PdfOrientation { PORTRAIT, LANDSCAPE }
 
 class PdfEngine(
     private val context: Context,
-    private val storage: NineToolsStorage,
-    private val aiServiceManager: AiServiceManager? = null
+    private val storage: NineToolsStorage
 ) {
     init {
         PDFBoxResourceLoader.init(context.applicationContext)
@@ -456,8 +453,6 @@ class PdfEngine(
     suspend fun extractPdfToText(
         sourceFile: File,
         baseName: String,
-        useAiOcrIfNeeded: Boolean,
-        language: AppLanguage,
         saveToFile: Boolean,
         onProgress: (Float) -> Unit = {}
     ): Pair<String, SavedOutput?> = withContext(Dispatchers.IO) {
@@ -469,26 +464,7 @@ class PdfEngine(
                 coroutineContext.ensureActive()
                 stripper.startPage = p
                 stripper.endPage = p
-                var pageText = stripper.getText(doc).trim()
-                if (pageText.isBlank() && useAiOcrIfNeeded && aiServiceManager != null) {
-                    val bmp = renderPageBitmap(sourceFile, p - 1, 1400)
-                    if (bmp != null) {
-                        val jpgBytes = ByteArrayOutputStream().use { bos ->
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 82, bos)
-                            bos.toByteArray()
-                        }
-                        bmp.recycle()
-                        val prompt = if (language == AppLanguage.FA) {
-                            "متن این صفحه PDF را با دقت و حفظ پاراگراف‌ها استخراج کن."
-                        } else {
-                            "Extract all text from this PDF page accurately, preserving paragraph structure."
-                        }
-                        pageText = aiServiceManager.generateText(
-                            prompt = prompt,
-                            inlineParts = listOf("image/jpeg" to jpgBytes)
-                        ).getOrElse { "" }.trim()
-                    }
-                }
+                val pageText = stripper.getText(doc).trim()
                 sb.append("=== Page ").append(p).append(" ===\n")
                 sb.append(pageText.ifBlank { "[No extractable text on page $p]" }).append("\n\n")
                 onProgress(p.toFloat() / total)
@@ -511,7 +487,6 @@ class PdfEngine(
     suspend fun exportPdfToDocx(
         sourceFile: File,
         baseName: String,
-        useAiOcr: Boolean,
         onProgress: (Float) -> Unit = {}
     ): SavedOutput = withContext(Dispatchers.IO) {
         val pagesBlocks = mutableListOf<List<String>>()
@@ -522,22 +497,7 @@ class PdfEngine(
                 coroutineContext.ensureActive()
                 stripper.startPage = p
                 stripper.endPage = p
-                var text = stripper.getText(doc).trim()
-                if ((text.isBlank() || useAiOcr) && aiServiceManager != null && aiServiceManager.keyStore.loadKey() != null && p <= 12) {
-                    val bmp = renderPageBitmap(sourceFile, p - 1, 1300)
-                    if (bmp != null) {
-                        val jpg = ByteArrayOutputStream().use {
-                            bmp.compress(Bitmap.CompressFormat.JPEG, 80, it)
-                            it.toByteArray()
-                        }
-                        bmp.recycle()
-                        val ocrRes = aiServiceManager.generateText(
-                            prompt = com.nine.tools.core.ai.AiPromptTemplates.pdfOcrInstruction(),
-                            inlineParts = listOf("image/jpeg" to jpg)
-                        )
-                        ocrRes.getOrNull()?.takeIf { it.isNotBlank() }?.let { text = it.trim() }
-                    }
-                }
+                val text = stripper.getText(doc).trim()
                 pagesBlocks.add(text.lines())
                 onProgress(p.toFloat() / total * 0.85f)
             }

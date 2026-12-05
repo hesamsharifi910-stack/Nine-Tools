@@ -31,7 +31,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -45,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.nine.tools.core.ai.AiConnectionStatus
 import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.common.OperationManager
 import com.nine.tools.core.common.ThemeMode
@@ -61,7 +59,6 @@ import com.nine.tools.core.ui.components.ProcessingProgressCard
 import com.nine.tools.core.ui.theme.NinePalette
 import com.nine.tools.core.ui.theme.NineToolsTheme
 import com.nine.tools.feature.about.AboutScreen
-import com.nine.tools.feature.ai.AiGuideScreen
 import com.nine.tools.feature.apk.ApkFeatureRoot
 import com.nine.tools.feature.images.ImagesFeatureRoot
 import com.nine.tools.feature.music.MusicFeatureRoot
@@ -72,8 +69,7 @@ import kotlinx.coroutines.launch
 private enum class AppRoute {
     CATEGORIES,
     FOLDER_VIEWER,
-    ABOUT,
-    AI_GUIDE
+    ABOUT
 }
 
 class MainActivity : ComponentActivity() {
@@ -93,14 +89,7 @@ private fun NineToolsApp(container: AppContainer) {
     val context = LocalContext.current
     val settings by container.settingsRepository.settingsFlow.collectAsState(initial = AppSettings())
     val activeOp by OperationManager.activeOperation.collectAsState()
-    val aiStatus by container.aiServiceManager.status.collectAsState()
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        if (container.aiServiceManager.keyStore.loadKey() != null) {
-            container.aiServiceManager.testSavedKey()
-        }
-    }
 
     val isDark = when (settings.themeMode) {
         ThemeMode.DARK -> true
@@ -156,7 +145,6 @@ private fun NineToolsApp(container: AppContainer) {
                         FixedTopBar(
                             language = settings.language,
                             isDarkTheme = isDark,
-                            isAiConnected = aiStatus.status == AiConnectionStatus.CONNECTED,
                             onLanguageChange = { newLang ->
                                 scope.launch { container.settingsRepository.setLanguage(newLang) }
                             },
@@ -164,7 +152,6 @@ private fun NineToolsApp(container: AppContainer) {
                                 val nextMode = if (isDark) ThemeMode.LIGHT else ThemeMode.DARK
                                 scope.launch { container.settingsRepository.setThemeMode(nextMode) }
                             },
-                            onAiClick = { navigateTo(AppRoute.AI_GUIDE) },
                             onFolderClick = { navigateTo(AppRoute.FOLDER_VIEWER) },
                             onAboutClick = { navigateTo(AppRoute.ABOUT) }
                         )
@@ -271,25 +258,19 @@ private fun NineToolsApp(container: AppContainer) {
                                             ToolCategory.IMAGES -> ImagesFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
-                                                aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.imageQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
                                                 onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.IMAGES] = active }
                                             )
                                             ToolCategory.VIDEOS -> VideosFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
-                                                aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.videoQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
                                                 onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.VIDEOS] = active }
                                             )
                                             ToolCategory.MUSIC -> MusicFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
-                                                aiServiceManager = container.aiServiceManager,
                                                 defaultQuality = settings.audioQuality,
-                                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
                                                 onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.MUSIC] = active }
                                             )
                                             ToolCategory.APK -> ApkFeatureRoot(
@@ -300,7 +281,6 @@ private fun NineToolsApp(container: AppContainer) {
                                             ToolCategory.PDF -> PdfFeatureRoot(
                                                 storage = container.storage,
                                                 historyRepository = container.historyRepository,
-                                                aiServiceManager = container.aiServiceManager,
                                                 onToolActiveChange = { active -> activeToolsByCategory[ToolCategory.PDF] = active }
                                             )
                                         }
@@ -316,15 +296,9 @@ private fun NineToolsApp(container: AppContainer) {
 
                             AppRoute.ABOUT -> AboutScreen(
                                 onBack = { currentRoute = AppRoute.CATEGORIES },
-                                onOpenAiGuide = { navigateTo(AppRoute.AI_GUIDE) },
                                 storageFolderLabel = settings.customStoragePathLabel,
                                 hasSafFolder = hasValidSafFolder,
                                 onPickRootFolder = { safTreePicker.launch(null) }
-                            )
-
-                            AppRoute.AI_GUIDE -> AiGuideScreen(
-                                aiServiceManager = container.aiServiceManager,
-                                onBack = { currentRoute = previousRoute.takeIf { it != AppRoute.AI_GUIDE } ?: AppRoute.CATEGORIES }
                             )
                         }
                     }

@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.ninetools.v9t2k"
+        applicationId = "com.ninetools.app"
         minSdk = 33
         targetSdk = 36
         versionCode = 7

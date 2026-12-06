@@ -1,8 +1,0 @@
-{
-  "name": "Nine Tools",
-  "description": "Multipurpose native Android toolkit for Image, Video, Music, APK, PDF processing and Gemini AI studio tools.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}

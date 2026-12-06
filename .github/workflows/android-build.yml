@@ -3,10 +3,11 @@ name: Build Nine Tools APK
 on:
   push:
     branches: [main, master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -55,6 +56,22 @@ jobs:
           done
           echo "has_keystore=true" >> "$GITHUB_OUTPUT"
 
+      - name: Tag builds must be release-signed
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.keystore.outputs.has_keystore != 'true' }}
+        run: |
+          echo "Refusing to publish a release without the release keystore secrets." >&2
+          exit 1
+
+      - name: Tag must match versionName
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match versionName $VERSION" >&2
+            exit 1
+          fi
+
       - name: Run unit tests and build signed Release APK
         if: ${{ steps.keystore.outputs.has_keystore == 'true' }}
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleRelease
@@ -67,12 +84,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
           mkdir -p artifacts
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk artifacts/Nine-Tools-v1.0.apk
+            cp app/build/outputs/apk/release/app-release.apk "artifacts/Nine-Tools-v${VERSION}.apk"
             echo "Release APK built with the configured private keystore."
           elif [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp app/build/outputs/apk/debug/app-debug.apk artifacts/Nine-Tools-v1.0-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "artifacts/Nine-Tools-v${VERSION}-debug.apk"
             echo "Debug APK built. Configure release signing secrets before public distribution."
           else
             echo "APK not found!" >&2
@@ -86,3 +104,16 @@ jobs:
           path: artifacts/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f RELEASE_NOTES.md ]; then
+            gh release create "$GITHUB_REF_NAME" artifacts/*.apk --title "Nine Tools $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/*.apk --title "Nine Tools $GITHUB_REF_NAME" --generate-notes
+          fi

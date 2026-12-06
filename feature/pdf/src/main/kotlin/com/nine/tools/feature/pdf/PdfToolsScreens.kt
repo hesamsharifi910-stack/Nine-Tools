@@ -92,7 +92,7 @@ enum class PdfToolRoute(
     val badgeEn: String? = null
 ) {
     EDITOR("ویرایشگر PDF", "PDF Editor", Icons.Filled.EditNote),
-    PDF_TO_WORD("تبدیل به Word", "To Word", Icons.Filled.Description, "DOCX"),
+    PDF_TO_WORD("تبدیل به DOCX", "To DOCX", Icons.Filled.Description),
     IMAGES_TO_PDF("عکس به PDF", "Images to PDF", Icons.Filled.PhotoLibrary),
     MERGE("ادغام PDF", "Merge PDFs", Icons.Filled.Merge),
     SPLIT("تقسیم و استخراج", "Split Pages", Icons.Filled.ContentCut),
@@ -246,7 +246,7 @@ private fun PdfToWordScreen(
                     Text(
                         text = tr(
                             lang,
-                            "توضیح: متن‌ها، پاراگراف‌ها و جدول‌های قابل استخراج در DOCX قرار می‌گیرند و صفحات اسکن‌شده به‌صورت تصویر در فایل Word درج می‌شوند.",
+                            "توضیح: متن‌ها، پاراگراف‌ها و جدول‌های قابل استخراج در DOCX قرار می‌گیرند و صفحات اسکن‌شده به‌صورت تصویر در فایل DOCX درج می‌شوند.",
                             "Notice: Extractable text, paragraphs, and tables are converted into DOCX content, while scanned pages are embedded as page images."
                         ),
                         style = MaterialTheme.typography.bodySmall,
@@ -264,7 +264,7 @@ private fun PdfToWordScreen(
                     onClick = {
                         val src = tempFile ?: return@PrimaryStudioButton
                         scope.launch {
-                            val opId = OperationManager.start("تبدیل PDF به Word", "PDF to DOCX", coroutineContext[Job])
+                            val opId = OperationManager.start("تبدیل PDF به DOCX", "PDF to DOCX", coroutineContext[Job])
                             opState = OperationState.Processing(0f, tr(lang, "در حال استخراج و ساخت DOCX...", "Building DOCX document..."))
                             try {
                                 val out = engine.exportPdfToDocx(src, baseName) { p ->
@@ -272,7 +272,7 @@ private fun PdfToWordScreen(
                                     opState = OperationState.Processing(p, tr(lang, "در حال تبدیل صفحات...", "Converting pages..."))
                                 }
                                 historyRepository.recordSuccess(
-                                    ToolCategory.PDF.id, "تبدیل PDF به Word", "PDF to Word",
+                                    ToolCategory.PDF.id, "تبدیل PDF به DOCX", "PDF to DOCX",
                                     "$baseName.pdf", out.fileName, out.displayPath, out.uri.toString(), out.mimeType, out.sizeBytes
                                 )
                                 opState = OperationState.Success(out, out.displayPath)
@@ -290,7 +290,7 @@ private fun PdfToWordScreen(
         item {
             when (val st = opState) {
                 is OperationState.Processing -> ProcessingProgressCard(st.progress, st.status(lang)) { OperationManager.cancelCurrent() }
-                is OperationState.Success -> OutputResultCard(tr(lang, "فایل Word ذخیره شد", "DOCX File Saved"), st.outputPath, { onOpenSaved(st.data) }, { onShareSaved(st.data) })
+                is OperationState.Success -> OutputResultCard(tr(lang, "فایل DOCX ذخیره شد", "DOCX File Saved"), st.outputPath, { onOpenSaved(st.data) }, { onShareSaved(st.data) })
                 is OperationState.Error -> ErrorBannerCard(st.error.message(lang)) { opState = OperationState.Idle }
                 else -> Unit
             }

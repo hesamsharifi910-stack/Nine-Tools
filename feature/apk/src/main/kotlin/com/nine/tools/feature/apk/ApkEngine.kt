@@ -10,11 +10,14 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import com.nine.tools.core.common.RamBudget
 import com.reandroid.apk.AndroidManifestBlockSplitSanitizer
 import com.reandroid.apk.ApkBundle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -23,6 +26,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 data class ArchiveBundleAnalysis(
     val bundleType: String,
@@ -162,6 +166,42 @@ class ApkEngine(private val context: Context) {
         destDir.mkdirs()
         val canonicalRoot = destDir.canonicalPath
         val extracted = mutableListOf<File>()
+        val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+        val copyBuf = ByteArray(ioBuf)
+
+        if (RamBudget.fitsInRamBudget(archiveFile.length(), fraction = 0.50, maxBytes = 96L * 1024 * 1024)) {
+            val ramZipBytes = BufferedInputStream(FileInputStream(archiveFile), ioBuf).use { it.readBytes() }
+            var totalBytesHint = archiveFile.length().coerceAtLeast(1L)
+            var processedCompressedOrCount = 0L
+            var entryIndex = 0
+            ZipInputStream(ByteArrayInputStream(ramZipBytes)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory) {
+                        val outFile = File(destDir, entry.name)
+                        if (!outFile.canonicalPath.startsWith(canonicalRoot + File.separator)) {
+                            throw SecurityException("Blocked unsafe ZIP path traversal: ${entry.name}")
+                        }
+                        outFile.parentFile?.mkdirs()
+                        BufferedOutputStream(FileOutputStream(outFile), ioBuf).use { output ->
+                            var read: Int
+                            while (zis.read(copyBuf).also { read = it } > 0) {
+                                output.write(copyBuf, 0, read)
+                                processedCompressedOrCount += read
+                            }
+                        }
+                        extracted.add(outFile)
+                        entryIndex++
+                        val approxProgress = (processedCompressedOrCount.toFloat() / (totalBytesHint * 1.4f)).coerceIn(0.05f, 0.96f)
+                        onProgress(approxProgress)
+                    }
+                    zis.closeEntry()
+                }
+            }
+            onProgress(1f)
+            return@withContext extracted
+        }
+
         ZipFile(archiveFile).use { zip ->
             val all = zip.entries().toList().filter { !it.isDirectory }
             val total = all.size.coerceAtLeast(1)
@@ -172,9 +212,9 @@ class ApkEngine(private val context: Context) {
                     throw SecurityException("Blocked unsafe ZIP path traversal: ${entry.name}")
                 }
                 outFile.parentFile?.mkdirs()
-                zip.getInputStream(entry).use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        input.copyTo(output, 32 * 1024)
+                BufferedInputStream(zip.getInputStream(entry), ioBuf).use { input ->
+                    BufferedOutputStream(FileOutputStream(outFile), ioBuf).use { output ->
+                        input.copyTo(output, ioBuf)
                     }
                 }
                 extracted.add(outFile)
@@ -317,8 +357,9 @@ class ApkEngine(private val context: Context) {
                     orderedApks.forEachIndexed { idx, apk ->
                         val stageName = "split_${idx}_${apk.name}"
                         session.openWrite(stageName, 0, apk.length()).use { out ->
-                            FileInputStream(apk).use { input ->
-                                val buf = ByteArray(32 * 1024)
+                            val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+                            BufferedInputStream(FileInputStream(apk), ioBuf).use { input ->
+                                val buf = ByteArray(ioBuf)
                                 var read: Int
                                 while (input.read(buf).also { read = it } > 0) {
                                     out.write(buf, 0, read)
@@ -356,6 +397,37 @@ class ApkEngine(private val context: Context) {
         val canonicalRoot = destDir.canonicalPath
         val apks = mutableListOf<File>()
         val usedNames = mutableSetOf<String>()
+        val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+
+        if (RamBudget.fitsInRamBudget(archiveFile.length(), fraction = 0.50, maxBytes = 96L * 1024 * 1024)) {
+            val ramZipBytes = BufferedInputStream(FileInputStream(archiveFile), ioBuf).use { it.readBytes() }
+            val copyBuf = ByteArray(ioBuf)
+            var index = 0
+            ZipInputStream(ByteArrayInputStream(ramZipBytes)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                        val leafName = entry.name.substringAfterLast('/').ifBlank { "split_$index.apk" }
+                        val safeName = if (usedNames.add(leafName)) leafName else "${index}_$leafName"
+                        val outFile = File(destDir, safeName)
+                        if (!outFile.canonicalPath.startsWith(canonicalRoot + File.separator)) {
+                            throw SecurityException("Blocked unsafe ZIP path traversal: ${entry.name}")
+                        }
+                        BufferedOutputStream(FileOutputStream(outFile), ioBuf).use { output ->
+                            var read: Int
+                            while (zis.read(copyBuf).also { read = it } > 0) {
+                                output.write(copyBuf, 0, read)
+                            }
+                        }
+                        apks.add(outFile)
+                        index++
+                    }
+                    zis.closeEntry()
+                }
+            }
+            return apks
+        }
+
         ZipFile(archiveFile).use { zip ->
             val entries = zip.entries()
             var index = 0
@@ -368,9 +440,9 @@ class ApkEngine(private val context: Context) {
                 if (!outFile.canonicalPath.startsWith(canonicalRoot + File.separator)) {
                     throw SecurityException("Blocked unsafe ZIP path traversal: ${entry.name}")
                 }
-                zip.getInputStream(entry).use { input ->
-                    FileOutputStream(outFile).use { output ->
-                        input.copyTo(output, 32 * 1024)
+                BufferedInputStream(zip.getInputStream(entry), ioBuf).use { input ->
+                    BufferedOutputStream(FileOutputStream(outFile), ioBuf).use { output ->
+                        input.copyTo(output, ioBuf)
                     }
                 }
                 apks.add(outFile)
@@ -540,8 +612,9 @@ class ApkEngine(private val context: Context) {
 
     private fun computeFileSha256(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(16 * 1024)
-        FileInputStream(file).use { fis ->
+        val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+        val buf = ByteArray(ioBuf)
+        BufferedInputStream(FileInputStream(file), ioBuf).use { fis ->
             var n: Int
             while (fis.read(buf).also { n = it } > 0) {
                 md.update(buf, 0, n)

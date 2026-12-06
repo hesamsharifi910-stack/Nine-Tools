@@ -12,8 +12,8 @@ android {
         applicationId = "com.ninetools.app"
         minSdk = 33
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.5.6"
+        versionCode = 8
+        versionName = "1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

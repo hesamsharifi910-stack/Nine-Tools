@@ -53,7 +53,7 @@ enum class MusicToolRoute(
     COVER("تغییر کاور", "Album Art", Icons.Filled.Album),
     TRIM("برش موسیقی", "Trimmer", Icons.Filled.ContentCut),
     MIXER("ریمیکس و ادغام", "Remix & Mix", Icons.Filled.LibraryMusic),
-    SPEED("تغییر سرعت", "Speed (0.5x–10x)", Icons.Filled.Speed)
+    SPEED("تغییر سرعت", "Speed (0.2x–10x)", Icons.Filled.Speed)
 }
 
 @Composable
@@ -128,8 +128,8 @@ fun MusicFeatureRoot(
                 )
                 when (currentTool) {
                     MusicToolRoute.CONVERT -> AudioConverterScreen(pcmEngine, storage, historyRepository, defaultQuality, openSaved, shareSaved)
-                    MusicToolRoute.METADATA -> AudioMetadataScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
-                    MusicToolRoute.COVER -> AlbumArtChangerScreen(tagEditor, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.METADATA -> AudioMetadataScreen(tagEditor, pcmEngine, storage, historyRepository, openSaved, shareSaved)
+                    MusicToolRoute.COVER -> AlbumArtChangerScreen(tagEditor, pcmEngine, storage, historyRepository, openSaved, shareSaved)
                     MusicToolRoute.TRIM -> AudioTrimmerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
                     MusicToolRoute.MIXER -> AudioMixerScreen(pcmEngine, storage, historyRepository, openSaved, shareSaved)
                     MusicToolRoute.SPEED -> AudioSpeedScreen(media3, pcmEngine, storage, historyRepository, openSaved, shareSaved)

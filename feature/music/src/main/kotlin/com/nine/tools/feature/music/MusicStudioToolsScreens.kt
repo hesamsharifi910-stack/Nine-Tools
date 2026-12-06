@@ -121,7 +121,11 @@ fun AudioTrimmerScreen(
     var startText by remember { mutableStateOf("0") }
     var endText by remember { mutableStateOf("0") }
     var waveform by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var outputFormat by remember { mutableStateOf(AudioOutputFormat.MP3) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+    val supportedFormats = remember {
+        AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
+    }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
     DisposableEffect(exoPlayer) {
@@ -383,8 +387,24 @@ fun AudioTrimmerScreen(
             }
 
             item {
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        supportedFormats.forEach { fmt ->
+                            FilterChip(
+                                selected = outputFormat == fmt,
+                                onClick = { outputFormat = fmt },
+                                label = { Text(fmt.label) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
                 PrimaryStudioButton(
-                    text = tr(lang, "برش دقیق و ذخیره صوت (M4A)", "Trim & Save Audio (M4A)"),
+                    text = tr(lang, "برش دقیق و ذخیره صوت (${outputFormat.ext.uppercase()})", "Trim & Save Audio (${outputFormat.ext.uppercase()})"),
                     icon = Icons.Filled.ContentCut,
                     enabled = endMs > startMs + 200L && opState !is OperationState.Processing,
                     testTag = "run_audio_trim_button"
@@ -392,26 +412,30 @@ fun AudioTrimmerScreen(
                     val uri = selectedUri ?: return@PrimaryStudioButton
                     scope.launch {
                         val opId = OperationManager.start("برش موسیقی", "Trimming Audio")
-                        val tempPcm = storage.createTempWorkFile("atrim_", "pcm")
-                        val tempOut = storage.createTempWorkFile("atrim_out_", "m4a")
-                        opState = OperationState.Processing(0.2f, "در حال برش صوت...", "Trimming audio...")
+                        val tempOut = storage.createTempWorkFile("atrim_out_", outputFormat.ext)
+                        opState = OperationState.Processing(0.12f, "در حال برش سریع در رم...", "Trimming in RAM...")
                         try {
-                            pcmEngine.decodeToPcmFile(uri, tempPcm, startMs, endMs) { p ->
-                                opState = OperationState.Processing(p * 0.6f, "استخراج محدوده...", "Slicing ${(p * 100).roundToInt()}%...")
-                            }
-                            pcmEngine.encodePcmToFormat(tempPcm, tempOut, AudioOutputFormat.M4A) { p ->
-                                opState = OperationState.Processing(0.6f + p * 0.4f, "ذخیره فایل...", "Encoding ${(p * 100).roundToInt()}%...")
+                            pcmEngine.transcodeUriToFile(
+                                uri = uri,
+                                outFile = tempOut,
+                                outputFormat = outputFormat,
+                                startMs = startMs,
+                                endMs = endMs
+                            ) { p ->
+                                val msgFa = if (p < 0.55f) "استخراج محدوده ${(p * 100).roundToInt()}%..." else "ساخت ${outputFormat.ext.uppercase()}..."
+                                val msgEn = if (p < 0.55f) "Slicing ${(p * 100).roundToInt()}%..." else "Encoding ${(p * 100).roundToInt()}%..."
+                                opState = OperationState.Processing(p, msgFa, msgEn)
                             }
                             val saved = storage.saveFileToNineTools(
                                 tempOut, StorageCategory.MUSIC, "trim",
-                                "${fileName.substringBeforeLast('.')}_trim", "m4a", "audio/mp4"
+                                "${fileName.substringBeforeLast('.')}_trim", outputFormat.ext, outputFormat.mimeType
                             )
-                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "برش موسیقی", "Audio Trimmer", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                            historyRepository.recordSuccess(ToolCategory.MUSIC.id, "برش موسیقی (${outputFormat.ext.uppercase()})", "Audio Trimmer (${outputFormat.ext.uppercase()})", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
                             opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "فایل برش‌خورده ذخیره شد", "Trimmed audio saved")
                         } catch (t: Throwable) {
                             opState = OperationState.Error(t.toAppError())
                         } finally {
-                            tempPcm.delete(); tempOut.delete()
+                            tempOut.delete()
                             OperationManager.finish(opId)
                         }
                     }
@@ -442,15 +466,33 @@ fun AudioMixerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clips = remember { mutableStateListOf<AudioMixClip>() }
-    var outputFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
+    var outputFormat by remember { mutableStateOf(AudioOutputFormat.MP3) }
     var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
     val supportedFormats = remember {
         AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
     }
 
     val exoPlayer = remember { ExoPlayer.Builder(context).build() }
-    DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isPreviewPlaying = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    isPreviewPlaying = false
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
@@ -476,15 +518,28 @@ fun AudioMixerScreen(
                 }
                 OutlinedButton(
                     onClick = {
-                        if (clips.isNotEmpty()) {
+                        if (isPreviewPlaying) {
+                            exoPlayer.stop()
+                            exoPlayer.clearMediaItems()
+                            isPreviewPlaying = false
+                        } else if (clips.isNotEmpty()) {
                             exoPlayer.setMediaItems(clips.map { MediaItem.fromUri(it.uri) })
                             exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
                             exoPlayer.play()
+                            isPreviewPlaying = true
                         }
                     },
-                    enabled = clips.isNotEmpty()
+                    enabled = clips.isNotEmpty() || isPreviewPlaying,
+                    modifier = Modifier.testTag("mixer_play_stop_button")
                 ) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Preview")
+                    Icon(
+                        imageVector = if (isPreviewPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPreviewPlaying) tr(lang, "توقف", "Stop") else tr(lang, "پخش", "Play"),
+                        tint = if (isPreviewPlaying) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isPreviewPlaying) tr(lang, "توقف", "Stop") else tr(lang, "پخش", "Play"))
                 }
             }
         }
@@ -612,13 +667,18 @@ fun AudioSpeedScreen(
     val lang = LocalAppLanguage.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    @Suppress("UNUSED_PARAMETER") val unusedMedia3 = media3
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("") }
     var origDurationMs by remember { mutableStateOf(0L) }
     var speed by remember { mutableFloatStateOf(1.25f) }
     var preservePitch by remember { mutableStateOf(true) }
+    var outputFormat by remember { mutableStateOf(AudioOutputFormat.MP3) }
     var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
+    val supportedFormats = remember {
+        AudioOutputFormat.entries.filter { pcmEngine.hasHardwareOrPlatformEncoder(it.mimeType) }
+    }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -628,7 +688,7 @@ fun AudioSpeedScreen(
     DisposableEffect(Unit) { onDispose { exoPlayer.release() } }
 
     LaunchedEffect(speed, preservePitch) {
-        val clamped = speed.coerceIn(0.5f, 10.0f)
+        val clamped = speed.coerceIn(0.2f, 10.0f)
         exoPlayer.playbackParameters = PlaybackParameters(clamped, if (preservePitch) 1f else clamped)
     }
 
@@ -671,18 +731,18 @@ fun AudioSpeedScreen(
                     color = NinePalette.CyanAccent
                 )
                 Slider(
-                    value = speed.coerceIn(0.5f, 10.0f),
-                    onValueChange = { speed = it.coerceIn(0.5f, 10.0f) },
-                    valueRange = 0.5f..10.0f,
+                    value = speed.coerceIn(0.2f, 10.0f),
+                    onValueChange = { speed = it.coerceIn(0.2f, 10.0f) },
+                    valueRange = 0.2f..10.0f,
                     modifier = Modifier.testTag("audio_speed_slider")
                 )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(0.5f, 1.0f, 1.5f, 2.0f, 5.0f, 10.0f).forEach { preset ->
+                    listOf(0.2f, 0.5f, 1.0f, 1.5f, 2.0f, 5.0f, 10.0f).forEach { preset ->
                         FilterChip(
-                            selected = kotlin.math.abs(speed - preset) < 0.05f,
+                            selected = kotlin.math.abs(speed - preset) < 0.04f,
                             onClick = { speed = preset },
                             label = { Text("${if (preset % 1f == 0f) preset.toInt() else preset}x") }
                         )
@@ -707,7 +767,7 @@ fun AudioSpeedScreen(
                     Switch(checked = preservePitch, onCheckedChange = { preservePitch = it })
                 }
                 Text(
-                    text = tr(lang, "پخش خودکار حلقه‌ای (Loop) تا سرعت 10x فعال است", "Looping preview enabled (0.5x – 10x)"),
+                    text = tr(lang, "پخش خودکار حلقه‌ای (Loop) از 0.2x تا 10x فعال است", "Looping preview enabled (0.2x – 10x)"),
                     style = MaterialTheme.typography.bodySmall,
                     color = NinePalette.EmeraldAccent
                 )
@@ -742,13 +802,27 @@ fun AudioSpeedScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                Text(tr(lang, "فرمت خروجی", "Output Format"), style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    supportedFormats.forEach { fmt ->
+                        FilterChip(
+                            selected = outputFormat == fmt,
+                            onClick = { outputFormat = fmt },
+                            label = { Text(fmt.label) }
+                        )
+                    }
+                }
+                if (outputFormat != AudioOutputFormat.WAV && outputFormat != AudioOutputFormat.FLAC) {
+                    Spacer(Modifier.height(10.dp))
+                    QualityPresetSelector(selected = qualityPreset, onSelect = { qualityPreset = it })
+                }
             }
         }
 
         item {
             PrimaryStudioButton(
-                text = tr(lang, "تغییر سرعت و ذخیره فایل (M4A)", "Apply Speed & Save (M4A)"),
+                text = tr(lang, "تغییر سرعت و ذخیره فایل (${outputFormat.ext.uppercase()})", "Apply Speed & Save (${outputFormat.ext.uppercase()})"),
                 icon = Icons.Filled.Speed,
                 enabled = selectedUri != null && opState !is OperationState.Processing,
                 testTag = "run_audio_speed_button"
@@ -757,24 +831,31 @@ fun AudioSpeedScreen(
                 exoPlayer.pause()
                 scope.launch {
                     val opId = OperationManager.start("تغییر سرعت صوت", "Changing Audio Speed")
-                    val tempOut = storage.createTempWorkFile("aspeed_", "m4a")
-                    val clampedSpeed = speed.coerceIn(0.5f, 10.0f)
+                    val tempOut = storage.createTempWorkFile("aspeed_", outputFormat.ext)
+                    val clampedSpeed = speed.coerceIn(0.2f, 10.0f)
                     val bitrateBps = when (qualityPreset) {
                         QualityPreset.LOW -> 96_000
                         QualityPreset.MEDIUM -> 160_000
                         QualityPreset.HIGH -> 256_000
                         QualityPreset.ORIGINAL -> 320_000
                     }
-                    opState = OperationState.Processing(0.15f, "در حال تغییر سرعت با Sonic...", "Processing speed ${String.format("%.2fx", clampedSpeed)}...")
+                    opState = OperationState.Processing(0.10f, "در حال تغییر سرعت با Sonic در رم...", "Processing ${String.format("%.2fx", clampedSpeed)} in RAM...")
                     try {
-                        media3.exportAudioWithSpeed(uri, tempOut, clampedSpeed, preservePitch, bitrateBps = bitrateBps) { p ->
+                        pcmEngine.applySpeedUriToFile(
+                            uri = uri,
+                            outFile = tempOut,
+                            speed = clampedSpeed,
+                            preservePitch = preservePitch,
+                            outputFormat = outputFormat,
+                            bitrateBps = bitrateBps
+                        ) { p ->
                             opState = OperationState.Processing(p, "در حال پردازش ${(p * 100).roundToInt()}%...", "Exporting ${(p * 100).roundToInt()}%...")
                         }
                         val saved = storage.saveFileToNineTools(
                             tempOut, StorageCategory.MUSIC, "speed",
-                            "${fileName.substringBeforeLast('.')}_${String.format("%.1fx", clampedSpeed)}", "m4a", "audio/mp4"
+                            "${fileName.substringBeforeLast('.')}_${String.format("%.1fx", clampedSpeed)}", outputFormat.ext, outputFormat.mimeType
                         )
-                        historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر سرعت صوت (${String.format("%.2fx", clampedSpeed)})", "Audio Speed (${String.format("%.2fx", clampedSpeed)})", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
+                        historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر سرعت صوت (${String.format("%.2fx", clampedSpeed)} • ${outputFormat.ext.uppercase()})", "Audio Speed (${String.format("%.2fx", clampedSpeed)})", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
                         opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "فایل با سرعت جدید ذخیره شد", "Speed-adjusted audio saved")
                     } catch (t: Throwable) {
                         opState = OperationState.Error(t.toAppError())

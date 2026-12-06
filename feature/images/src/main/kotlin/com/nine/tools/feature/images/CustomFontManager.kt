@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.nine.tools.core.common.RamBudget
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 
@@ -43,8 +45,9 @@ class CustomFontManager(private val context: Context) {
         val tempFile = File(fontsDir, ".staging_${System.currentTimeMillis()}.tmp")
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output, bufferSize = 16 * 1024)
+                val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+                BufferedOutputStream(FileOutputStream(tempFile), ioBuf).use { output ->
+                    input.copyTo(output, bufferSize = ioBuf)
                 }
             } ?: throw IllegalStateException("Cannot open font file")
 

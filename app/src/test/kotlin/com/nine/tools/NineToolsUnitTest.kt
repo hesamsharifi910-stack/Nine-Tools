@@ -5,6 +5,7 @@ import com.nine.tools.core.common.AppLanguage
 import com.nine.tools.core.common.BiText
 import com.nine.tools.core.common.FormatUtils
 import com.nine.tools.core.common.OperationManager
+import com.nine.tools.core.common.RamBudget
 import com.nine.tools.core.common.ToolCategory
 import com.nine.tools.core.common.tr
 import org.junit.Assert.assertEquals
@@ -50,5 +51,15 @@ class NineToolsUnitTest {
             listOf("images", "videos", "music", "apk", "pdf"),
             ToolCategory.entries.map { it.id }
         )
+    }
+
+    @Test
+    fun adaptiveRamBudgetRespectsBounds() {
+        val budget = RamBudget.adaptiveHeapBudgetBytes()
+        assertTrue(budget in (16L * 1024 * 1024)..(128L * 1024 * 1024))
+        assertEquals(256 * 1024, RamBudget.DEFAULT_IO_BUFFER_BYTES)
+        assertTrue(RamBudget.fitsInRamBudget(1024L * 1024))
+        assertFalse(RamBudget.fitsInRamBudget(0L))
+        assertFalse(RamBudget.fitsInRamBudget(512L * 1024 * 1024))
     }
 }

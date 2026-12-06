@@ -3,8 +3,11 @@ package com.nine.tools.core.media
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import com.nine.tools.core.common.RamBudget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -24,7 +27,8 @@ data class AudioMetadata(
     val comment: String = "",
     val formatLabel: String = "",
     val coverArtBytes: ByteArray? = null,
-    val editable: Boolean = true
+    val editable: Boolean = true,
+    val requiresMp3Conversion: Boolean = false
 )
 
 class AudioTagEditor(private val context: Context) {
@@ -71,7 +75,7 @@ class AudioTagEditor(private val context: Context) {
                 comment = frames["COMM"] ?: ""
             }
         }
-        val editable = ext == "mp3"
+        val isMp3 = ext == "mp3"
         AudioMetadata(
             title = title,
             artist = artist,
@@ -84,7 +88,8 @@ class AudioTagEditor(private val context: Context) {
             comment = comment,
             formatLabel = ext.uppercase(),
             coverArtBytes = cover,
-            editable = editable
+            editable = true,
+            requiresMp3Conversion = !isMp3
         )
     }
 
@@ -95,11 +100,11 @@ class AudioTagEditor(private val context: Context) {
         coverArtBytes: ByteArray?,
         removeCover: Boolean
     ) = withContext(Dispatchers.IO) {
-        val raw = sourceFile.readBytes()
-        val audioOffset = findId3v2EndOffset(raw)
-        val audioPayload = raw.copyOfRange(audioOffset, raw.size)
+        val headerProbe = ByteArray(10)
+        val probeRead = BufferedInputStream(FileInputStream(sourceFile), 1024).use { it.read(headerProbe) }
+        val audioOffset = if (probeRead == 10) findId3v2EndOffset(headerProbe).toLong().coerceAtMost(sourceFile.length()) else 0L
 
-        val framesOut = ByteArrayOutputStream()
+        val framesOut = ByteArrayOutputStream(8192)
         fun addTextFrame(id: String, value: String) {
             if (value.isBlank()) return
             val strBytes = value.toByteArray(Charsets.UTF_8)
@@ -154,10 +159,24 @@ class AudioTagEditor(private val context: Context) {
         val synchsafe = encodeSynchsafe(framesBytes.size)
         System.arraycopy(synchsafe, 0, tagHeader, 6, 4)
 
-        FileOutputStream(destFile).use { fos ->
-            fos.write(tagHeader)
-            fos.write(framesBytes)
-            fos.write(audioPayload)
+        val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+        BufferedOutputStream(FileOutputStream(destFile), ioBuf).use { bos ->
+            bos.write(tagHeader)
+            bos.write(framesBytes)
+            BufferedInputStream(FileInputStream(sourceFile), ioBuf).use { bis ->
+                var toSkip = audioOffset
+                while (toSkip > 0L) {
+                    val skipped = bis.skip(toSkip)
+                    if (skipped <= 0L) {
+                        if (bis.read() == -1) break
+                        toSkip--
+                    } else {
+                        toSkip -= skipped
+                    }
+                }
+                bis.copyTo(bos, ioBuf)
+            }
+            bos.flush()
         }
     }
 

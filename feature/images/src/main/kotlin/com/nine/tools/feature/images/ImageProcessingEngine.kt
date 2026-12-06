@@ -23,8 +23,14 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.exifinterface.media.ExifInterface
+import com.nine.tools.core.common.RamBudget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -197,7 +203,7 @@ class ImageProcessingEngine(private val context: Context) {
             ImageOutputFormat.WEBP -> if (quality >= 100) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.WEBP_LOSSY
         }
 
-        val baos = ByteArrayOutputStream()
+        val baos = ByteArrayOutputStream(256 * 1024)
         targetBitmap.compress(compressFmt, quality.coerceIn(1, 100), baos)
         if (targetBitmap !== bitmap) targetBitmap.recycle()
         baos.toByteArray()
@@ -621,12 +627,43 @@ class ImageProcessingEngine(private val context: Context) {
         return ColorMatrix(out)
     }
 
-    private fun applyToneAdjustmentsInPlace(bitmap: Bitmap, adj: FilterAdjustments) {
+    private suspend fun applyToneAdjustmentsInPlace(bitmap: Bitmap, adj: FilterAdjustments) = coroutineScope {
         val w = bitmap.width
         val h = bitmap.height
-        val row = IntArray(w)
+        val totalPixels = w.toLong() * h.toLong()
         val shadowAdj = adj.shadows / 100f * 55f
         val highAdj = adj.highlights / 100f * 55f + (if (adj.preset == FilterPreset.HDR) -15f else 0f)
+        if (totalPixels > 0L && RamBudget.fitsInRamBudget(totalPixels * 4L, maxBytes = 128L * 1024 * 1024)) {
+            val pixels = IntArray(totalPixels.toInt())
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6).coerceAtMost(h.coerceAtLeast(1))
+            val rowsPerWorker = (h + workers - 1) / workers
+            (0 until workers).map { workerIdx ->
+                val startY = workerIdx * rowsPerWorker
+                val endY = minOf(h, startY + rowsPerWorker)
+                async(Dispatchers.Default) {
+                    val startIdx = startY * w
+                    val endIdx = endY * w
+                    for (idx in startIdx until endIdx) {
+                        val c = pixels[idx]
+                        val a = c ushr 24
+                        var r = (c ushr 16) and 0xFF
+                        var g = (c ushr 8) and 0xFF
+                        var b = c and 0xFF
+                        val lum = (0.299f * r + 0.587f * g + 0.114f * b) * (1f / 255f)
+                        val inv = 1f - lum
+                        val delta = shadowAdj * inv * inv + highAdj * lum * lum
+                        r = (r + delta).roundToInt().coerceIn(0, 255)
+                        g = (g + delta).roundToInt().coerceIn(0, 255)
+                        b = (b + delta).roundToInt().coerceIn(0, 255)
+                        pixels[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }.awaitAll()
+            bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+            return@coroutineScope
+        }
+        val row = IntArray(w)
         for (y in 0 until h) {
             bitmap.getPixels(row, 0, w, 0, y, w, 1)
             for (x in 0 until w) {
@@ -646,10 +683,37 @@ class ImageProcessingEngine(private val context: Context) {
         }
     }
 
-    private fun applyFilmGrainInPlace(bitmap: Bitmap, amount: Int) {
-        if (amount <= 0) return
+    private suspend fun applyFilmGrainInPlace(bitmap: Bitmap, amount: Int) = coroutineScope {
+        if (amount <= 0) return@coroutineScope
         val w = bitmap.width
         val h = bitmap.height
+        val totalPixels = w.toLong() * h.toLong()
+        if (totalPixels > 0L && RamBudget.fitsInRamBudget(totalPixels * 4L, maxBytes = 128L * 1024 * 1024)) {
+            val pixels = IntArray(totalPixels.toInt())
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6).coerceAtMost(h.coerceAtLeast(1))
+            val rowsPerWorker = (h + workers - 1) / workers
+            (0 until workers).map { workerIdx ->
+                val startY = workerIdx * rowsPerWorker
+                val endY = minOf(h, startY + rowsPerWorker)
+                async(Dispatchers.Default) {
+                    val rng = Random(42L + workerIdx * 997L)
+                    val startIdx = startY * w
+                    val endIdx = endY * w
+                    for (idx in startIdx until endIdx) {
+                        val c = pixels[idx]
+                        val a = c ushr 24
+                        val noise = rng.nextInt(-amount, amount + 1)
+                        val r = (((c ushr 16) and 0xFF) + noise).coerceIn(0, 255)
+                        val g = (((c ushr 8) and 0xFF) + noise).coerceIn(0, 255)
+                        val b = ((c and 0xFF) + noise).coerceIn(0, 255)
+                        pixels[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }.awaitAll()
+            bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+            return@coroutineScope
+        }
         val row = IntArray(w)
         val rng = Random(42)
         for (y in 0 until h) {
@@ -682,11 +746,51 @@ class ImageProcessingEngine(private val context: Context) {
         return if (up === src) up.copy(Bitmap.Config.ARGB_8888, true) else up
     }
 
-    private fun applySharpen(src: Bitmap, strength: Float): Bitmap {
+    private suspend fun applySharpen(src: Bitmap, strength: Float): Bitmap = coroutineScope {
         val w = src.width
         val h = src.height
-        if (w < 3 || h < 3) return src
+        if (w < 3 || h < 3) return@coroutineScope src
         val k = strength.coerceIn(0f, 1.5f)
+        val totalPixels = w.toLong() * h.toLong()
+        if (totalPixels > 0L && RamBudget.fitsInRamBudget(totalPixels * 8L, maxBytes = 128L * 1024 * 1024)) {
+            val size = totalPixels.toInt()
+            val srcPixels = IntArray(size)
+            val dstPixels = IntArray(size)
+            src.getPixels(srcPixels, 0, w, 0, 0, w, h)
+            System.arraycopy(srcPixels, 0, dstPixels, 0, w)
+            System.arraycopy(srcPixels, (h - 1) * w, dstPixels, (h - 1) * w, w)
+            val interiorRows = (h - 2).coerceAtLeast(1)
+            val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 6).coerceAtMost(interiorRows)
+            val rowsPerWorker = (interiorRows + workers - 1) / workers
+            (0 until workers).map { workerIdx ->
+                val startY = 1 + workerIdx * rowsPerWorker
+                val endY = minOf(h - 1, startY + rowsPerWorker)
+                async(Dispatchers.Default) {
+                    for (y in startY until endY) {
+                        val rowOff = y * w
+                        dstPixels[rowOff] = srcPixels[rowOff]
+                        dstPixels[rowOff + w - 1] = srcPixels[rowOff + w - 1]
+                        for (x in 1 until w - 1) {
+                            val idx = rowOff + x
+                            val c = srcPixels[idx]
+                            val up = srcPixels[idx - w]
+                            val dn = srcPixels[idx + w]
+                            val lt = srcPixels[idx - 1]
+                            val rt = srcPixels[idx + 1]
+                            val a = c ushr 24
+                            val r = sharpenChannel((c ushr 16) and 0xFF, (up ushr 16) and 0xFF, (dn ushr 16) and 0xFF, (lt ushr 16) and 0xFF, (rt ushr 16) and 0xFF, k)
+                            val g = sharpenChannel((c ushr 8) and 0xFF, (up ushr 8) and 0xFF, (dn ushr 8) and 0xFF, (lt ushr 8) and 0xFF, (rt ushr 8) and 0xFF, k)
+                            val b = sharpenChannel(c and 0xFF, up and 0xFF, dn and 0xFF, lt and 0xFF, rt and 0xFF, k)
+                            dstPixels[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                        }
+                    }
+                }
+            }.awaitAll()
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            out.setPixels(dstPixels, 0, w, 0, 0, w, h)
+            return@coroutineScope out
+        }
+
         val out = src.copy(Bitmap.Config.ARGB_8888, true)
         var prev = IntArray(w)
         var curr = IntArray(w)
@@ -718,7 +822,7 @@ class ImageProcessingEngine(private val context: Context) {
             curr = next
             next = tmp
         }
-        return out
+        out
     }
 
     private fun sharpenChannel(c: Int, u: Int, d: Int, l: Int, r: Int, k: Float): Int {
@@ -865,9 +969,12 @@ class ImageProcessingEngine(private val context: Context) {
         stripGps: Boolean,
         stripAllNonEssential: Boolean
     ) = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(sourceUri)?.use { input ->
-            FileOutputStream(destTempFile).use { output ->
-                input.copyTo(output)
+        val ioBuf = RamBudget.DEFAULT_IO_BUFFER_BYTES
+        context.contentResolver.openInputStream(sourceUri)?.use { rawIn ->
+            BufferedInputStream(rawIn, ioBuf).use { input ->
+                BufferedOutputStream(FileOutputStream(destTempFile), ioBuf).use { output ->
+                    input.copyTo(output, ioBuf)
+                }
             }
         } ?: throw IllegalStateException("Cannot read image")
 

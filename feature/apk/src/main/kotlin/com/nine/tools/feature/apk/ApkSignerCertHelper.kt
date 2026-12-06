@@ -1,10 +1,15 @@
 package com.nine.tools.feature.apk
 
 import com.android.apksig.ApkSigner
+import com.android.apksig.util.DataSources
+import com.nine.tools.core.common.RamBudget
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.math.BigInteger
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -52,15 +57,24 @@ internal object ApkSignerCertHelper {
             privateKey,
             listOf(certificate)
         ).build()
-        ApkSigner.Builder(listOf(signerConfig))
-            .setInputApk(inputApk)
+        val builder = ApkSigner.Builder(listOf(signerConfig))
             .setOutputApk(outputApk)
             .setV1SigningEnabled(true)
             .setV2SigningEnabled(true)
             .setV3SigningEnabled(true)
             .setCreatedBy("Nine Tools")
-            .build()
-            .sign()
+
+        val len = inputApk.length()
+        if (len > 0L && RamBudget.fitsInRamBudget(len, fraction = 0.50, maxBytes = 64L * 1024 * 1024)) {
+            val bytes = BufferedInputStream(FileInputStream(inputApk), RamBudget.DEFAULT_IO_BUFFER_BYTES).use {
+                it.readBytes()
+            }
+            builder.setInputApk(DataSources.asDataSource(ByteBuffer.wrap(bytes)))
+        } else {
+            builder.setInputApk(inputApk)
+        }
+
+        builder.build().sign()
     }
 
     /**

@@ -12,7 +12,7 @@ Persian (RTL, default) and English interface, light and dark themes.
 |---|---|
 | **Images** | Format converter (JPG/PNG/WEBP), compressor, crop & resize (free, 1:1, 3:4, 4:3, 3:2, 16:9), dimensions with static preview, collage, filters & effects, text on image (with your own fonts), EXIF viewer/editor |
 | **Video** | Converter, extract audio, trimmer with preview, metadata, merger |
-| **Music** | Converter, tag editor, album art, waveform trimmer with live playhead, remix & mixer, speed changer (0.5x to 10x) |
+| **Music** | Converter (including MP3), tag editor, album art, waveform trimmer with live playhead, remix & mixer, speed changer (0.2x to 10x) |
 | **APK** | APKS/XAPK to APK, install APKS/XAPK, local static security scan, installed-app extractor |
 | **PDF** | Editor (annotations, drawing, shapes, signature, watermark, page tools), PDF to Word (.docx), images to PDF, merge, split & extract, compress, lock/unlock, extract images, metadata |
 

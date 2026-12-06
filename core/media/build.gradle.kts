@@ -26,5 +26,6 @@ dependencies {
     implementation(libs.androidx.media3.effect)
     implementation(libs.androidx.media3.muxer)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.jump3r)
     testImplementation(libs.junit)
 }

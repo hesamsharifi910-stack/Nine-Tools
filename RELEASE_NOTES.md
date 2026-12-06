@@ -1,27 +1,21 @@
-## Nine Tools / نواین تولز
+## Nine Tools v1.6
 
-An offline Android toolbox for images, video, music, APK and PDF files. No account, no ads, no internet permission.
+### What's new / تغییرات
 
-یک جعبه‌ابزار آفلاین اندروید برای عکس، ویدئو، موسیقی، APK و PDF. بدون حساب کاربری، بدون تبلیغات و بدون مجوز اینترنت.
-
-### Highlights / امکانات اصلی
-
-- **Images / عکس:** format converter, compressor, crop & resize (1:1, 3:4, 4:3, 3:2, 16:9), dimensions with preview, collage, filters & effects, text on image (with your own fonts), EXIF editor
-- **Video / ویدئو:** converter, extract audio, trimmer, metadata, merger
-- **Music / موسیقی:** converter, tag editor, album art, trimmer with live playhead, remix & mixer, speed 0.5x–10x
-- **APK:** APKS/XAPK to APK, install APKS/XAPK, local security scan, installed-app extractor
-- **PDF:** editor, PDF to Word (.docx), images to PDF, merge, split & extract, compress, lock/unlock, extract images, metadata
-- Persian and English interface, light and dark themes
-- Built-in viewer for the app's output folder (open and delete files)
+- **MP3 output everywhere / خروجی MP3:** MP3 is now available in all audio tools (converter, video to audio, remix & mixer, tags and cover). Files that can't hold tags are converted to MP3 when saving.
+- **Faster processing / پردازش سریع‌تر:** images, audio, PDF and APK tools now use more of the phone's RAM for their work buffers.
+- **Video to audio / ویدئو به صوت:** extracted audio now goes to the Music folder instead of the Video folder.
+- **Music speed / سرعت موسیقی:** the range is now 0.2x to 10x.
+- **Remix & mixer / ریمیکس و ادغام:** the play button now stops playback.
+- **PDF to DOCX / تبدیل PDF به DOCX:** the tool is labelled DOCX.
+- **Top bar / نوار بالا:** the language switch sits next to the files button with equal spacing.
+- Cleaner labels in the cover and track-info screens, and an updated About page.
 
 ### Install / نصب
 
 1. Download the APK below. / فایل APK را دانلود کنید.
-2. Allow "install from unknown sources" for your browser or file manager when asked. / اجازه‌ی نصب از منابع ناشناس را بدهید.
+2. Allow "install from unknown sources" when asked. / اجازه‌ی نصب از منابع ناشناس را بدهید.
 3. Requires Android 13 or newer. / نیازمند اندروید ۱۳ یا بالاتر.
 
-### Notes / نکات
-
-- The APK is signed with the project's release key. Future releases use the same key, so they install as updates over this one.
-- Everything runs on your device; your files are never uploaded.
-- Found a bug? Please open an issue.
+This APK is signed with the same project key as v1.5.6, so it installs as an update over it.
+Everything runs on your device; your files are never uploaded.

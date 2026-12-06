@@ -176,7 +176,7 @@ class NineToolsStorage(
             val outFile = File(tempDir, "${prefix}${System.currentTimeMillis()}_${(1000..9999).random()}.$safeExt")
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(outFile).use { output ->
-                    input.copyTo(output, bufferSize = 32 * 1024)
+                    input.copyTo(output, bufferSize = 256 * 1024)
                 }
             } ?: throw IllegalStateException("Cannot open input URI: $uri")
             outFile
@@ -223,7 +223,7 @@ class NineToolsStorage(
             fileName = finalName,
             mimeType = mimeType,
             writeBlock = { os ->
-                FileInputStream(sourceFile).use { it.copyTo(os, 32 * 1024) }
+                FileInputStream(sourceFile).use { it.copyTo(os, 256 * 1024) }
             }
         )
         if (mediaUri != null) {
@@ -245,7 +245,7 @@ class NineToolsStorage(
         val destFile = File(appFolder, finalName)
         FileInputStream(sourceFile).use { input ->
             FileOutputStream(destFile).use { output ->
-                input.copyTo(output, 32 * 1024)
+                input.copyTo(output, 256 * 1024)
             }
         }
         val providerUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", destFile)
@@ -273,7 +273,7 @@ class NineToolsStorage(
         val createMime = mimeType.ifBlank { "application/octet-stream" }
         val outDoc = catDir.createFile(createMime, finalName) ?: return null
         context.contentResolver.openOutputStream(outDoc.uri)?.use { os ->
-            FileInputStream(sourceFile).use { it.copyTo(os, 32 * 1024) }
+            FileInputStream(sourceFile).use { it.copyTo(os, 256 * 1024) }
         } ?: run {
             runCatching { outDoc.delete() }
             return null

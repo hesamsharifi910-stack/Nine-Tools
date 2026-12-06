@@ -3,6 +3,7 @@ package com.nine.tools.core.media
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import com.nine.tools.core.common.RamBudget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -93,7 +94,7 @@ object MkvEbmlMuxer {
                 val infoBody = ByteArrayOutputStream().apply {
                     writeUintElement(0x2AD7B1, 1_000_000L) // TimestampScale = 1ms
                     writeStringElement(0x4D80, "NineToolsMuxer")
-                    writeStringElement(0x5741, "NineTools 1.5.6")
+                    writeStringElement(0x5741, "NineTools 1.6")
                     if (durationUs > 0L) {
                         writeFloat64Element(0x4489, durationUs / 1000.0)
                     }
@@ -141,18 +142,28 @@ object MkvEbmlMuxer {
                 }.toByteArray()
                 raf.write(elementBytes(0x1654AE6B, tracksBody))
 
-                // 5. Clusters + SimpleBlocks
-                val buf = ByteBuffer.allocate(1024 * 1024)
+                // 5. Clusters + SimpleBlocks staged via adaptive RAM buffer to minimize disk syscalls
+                val buf = ByteBuffer.allocateDirect(2 * 1024 * 1024)
+                val stageThresholdBytes = RamBudget.suggestedClusterStageBytes()
+                val stageBuffer = ByteArrayOutputStream(stageThresholdBytes)
                 var clusterStream: ByteArrayOutputStream? = null
                 var clusterTimeMs = 0L
 
+                fun drainStageToDisk(force: Boolean = false) {
+                    if (stageBuffer.size() >= stageThresholdBytes || (force && stageBuffer.size() > 0)) {
+                        raf.write(stageBuffer.toByteArray())
+                        stageBuffer.reset()
+                    }
+                }
+
                 fun flushCluster() {
                     val cs = clusterStream ?: return
-                    val body = ByteArrayOutputStream().apply {
+                    val body = ByteArrayOutputStream(cs.size() + 16).apply {
                         writeUintElement(0xE7, clusterTimeMs)
                         write(cs.toByteArray())
                     }.toByteArray()
-                    raf.write(elementBytes(0x1F43B675, body))
+                    stageBuffer.write(elementBytes(0x1F43B675, body))
+                    drainStageToDisk(force = false)
                     clusterStream = null
                 }
 
@@ -201,6 +212,7 @@ object MkvEbmlMuxer {
                     extractor.advance()
                 }
                 flushCluster()
+                drainStageToDisk(force = true)
 
                 // Back-patch exact Segment payload size into 8-byte VINT
                 val segmentEnd = raf.filePointer

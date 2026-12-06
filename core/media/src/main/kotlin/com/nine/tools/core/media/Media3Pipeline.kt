@@ -267,7 +267,7 @@ class Media3Pipeline(private val context: Context) {
         try {
             val trackMap = HashMap<Int, Int>()
             var videoExtractorTrack = -1
-            var maxBufSize = 512 * 1024
+            var maxBufSize = 2 * 1024 * 1024
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME).orEmpty()
@@ -453,7 +453,7 @@ class Media3Pipeline(private val context: Context) {
             fun drainEncoder(endOfStream: Boolean) {
                 if (endOfStream) encoder.signalEndOfInputStream()
                 while (true) {
-                    val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
+                    val outIdx = encoder.dequeueOutputBuffer(encInfo, if (endOfStream) 2_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
@@ -488,7 +488,7 @@ class Media3Pipeline(private val context: Context) {
 
             while (!encoderDone) {
                 if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(10_000L)
+                    val inIdx = decoder.dequeueInputBuffer(2_000L)
                     if (inIdx >= 0) {
                         val inBuf = decoder.getInputBuffer(inIdx)!!
                         val sampleSize = videoExtractor.readSampleData(inBuf, 0)
@@ -504,7 +504,7 @@ class Media3Pipeline(private val context: Context) {
                 }
 
                 if (!decoderDone) {
-                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 10_000L)
+                    val outIdx = decoder.dequeueOutputBuffer(decInfo, 2_000L)
                     if (outIdx >= 0) {
                         val eos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val pts = decInfo.presentationTimeUs
@@ -627,7 +627,7 @@ class Media3Pipeline(private val context: Context) {
                     .build()
             )
         }
-        val safeSpeed = speed.coerceIn(0.5f, 10f)
+        val safeSpeed = speed.coerceIn(0.2f, 10f)
         val sonic = SonicAudioProcessor().apply {
             setSpeed(safeSpeed)
             setPitch(if (preservePitch) 1.0f else safeSpeed)
@@ -758,7 +758,7 @@ class Media3Pipeline(private val context: Context) {
                         onProgress(progressHolder.progress / 100f)
                     }
                     if (state != Transformer.PROGRESS_STATE_NOT_STARTED && !finished) {
-                        handler.postDelayed(this, 250L)
+                        handler.postDelayed(this, 120L)
                     }
                 }
             }

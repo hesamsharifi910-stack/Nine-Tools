@@ -21,6 +21,7 @@ junit = "4.13.2"
 documentfile = "1.0.1"
 arsclib = "1.4.0"
 apksig = "9.3.3"
+jump3r = "1.0.6"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -60,6 +61,7 @@ coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coi
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 reandroid-arsclib = { group = "io.github.reandroid", name = "ARSCLib", version.ref = "arsclib" }
 android-apksig = { group = "com.android.tools.build", name = "apksig", version.ref = "apksig" }
+jump3r = { group = "io.github.raphimc", name = "jump3r", version.ref = "jump3r" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

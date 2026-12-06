@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -320,31 +321,35 @@ fun FixedTopBar(
                             )
                         }
                     }
-                }
 
-                // Center: Compact Language Toggle Pill ("Fa" / "EN")
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.testTag("top_bar_language_toggle")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // Compact Language Toggle Pill ("Fa" / "EN") placed directly beside Folder button with equal 6.dp spacing
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .height(38.dp)
+                            .testTag("top_bar_language_toggle")
                     ) {
-                        LanguagePillItem(
-                            label = "Fa",
-                            selected = language == AppLanguage.FA,
-                            onClick = { onLanguageChange(AppLanguage.FA) },
-                            tag = "lang_fa_button"
-                        )
-                        LanguagePillItem(
-                            label = "EN",
-                            selected = language == AppLanguage.EN,
-                            onClick = { onLanguageChange(AppLanguage.EN) },
-                            tag = "lang_en_button"
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LanguagePillItem(
+                                label = "Fa",
+                                selected = language == AppLanguage.FA,
+                                onClick = { onLanguageChange(AppLanguage.FA) },
+                                tag = "lang_fa_button"
+                            )
+                            LanguagePillItem(
+                                label = "EN",
+                                selected = language == AppLanguage.EN,
+                                onClick = { onLanguageChange(AppLanguage.EN) },
+                                tag = "lang_en_button"
+                            )
+                        }
                     }
                 }
 
@@ -381,10 +386,11 @@ private fun LanguagePillItem(
     )
     Box(
         modifier = Modifier
+            .fillMaxHeight()
             .clip(RoundedCornerShape(50))
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 9.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center
     ) {

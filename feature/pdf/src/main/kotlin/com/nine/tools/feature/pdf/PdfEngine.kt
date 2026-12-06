@@ -15,10 +15,12 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.exifinterface.media.ExifInterface
+import com.nine.tools.core.common.RamBudget
 import com.nine.tools.core.storage.NineToolsStorage
 import com.nine.tools.core.storage.SavedOutput
 import com.nine.tools.core.storage.StorageCategory
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
@@ -36,6 +38,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -140,7 +143,7 @@ class PdfEngine(
     }
 
     suspend fun inspectPdf(file: File, password: String? = null): PdfDocInfo = withContext(Dispatchers.IO) {
-        PDDocument.load(file, password ?: "").use { doc ->
+        PDDocument.load(file, password ?: "", ramCachePolicy()).use { doc ->
             val info = doc.documentInformation
             PdfDocInfo(
                 pageCount = doc.numberOfPages,
@@ -181,6 +184,15 @@ class PdfEngine(
             }
         }
 
+    private fun ramCachePolicy(): MemoryUsageSetting =
+        MemoryUsageSetting.setupMixed(
+            RamBudget.adaptiveHeapBudgetBytes(
+                fraction = RamBudget.DEFAULT_HEAP_FRACTION,
+                minBytes = 16L * 1024 * 1024,
+                maxBytes = 128L * 1024 * 1024
+            )
+        )
+
     suspend fun applyEditsAndSave(
         sourceFile: File,
         baseName: String,
@@ -189,8 +201,8 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val outTemp = storage.createTempWorkFile("pdf_edit_", "pdf")
         try {
-            PDDocument.load(sourceFile).use { srcDoc ->
-                PDDocument().use { dstDoc ->
+            PDDocument.load(sourceFile, ramCachePolicy()).use { srcDoc ->
+                PDDocument(ramCachePolicy()).use { dstDoc ->
                     val total = spec.pageOrder.size.coerceAtLeast(1)
                     spec.pageOrder.forEachIndexed { newIdx, originalIdx ->
                         coroutineContext.ensureActive()
@@ -468,7 +480,7 @@ class PdfEngine(
             pfd = runCatching { ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull()
             renderer = pfd?.let { runCatching { PdfRenderer(it) }.getOrNull() }
 
-            PDDocument.load(sourceFile).use { doc ->
+            PDDocument.load(sourceFile, ramCachePolicy()).use { doc ->
                 val stripper = PDFTextStripper().apply { sortByPosition = true }
                 val total = doc.numberOfPages.coerceAtLeast(1)
 
@@ -714,7 +726,8 @@ class PdfEngine(
             append("</w:body></w:document>")
         }
 
-        ZipOutputStream(FileOutputStream(target)).use { zos ->
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(target), 256 * 1024)).use { zos ->
+            zos.setLevel(1)
             fun putText(name: String, content: String) {
                 zos.putNextEntry(ZipEntry(name))
                 zos.write(content.toByteArray(Charsets.UTF_8))
@@ -791,12 +804,12 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val tempOut = storage.createTempWorkFile("img2pdf_", "pdf")
         try {
-            PDDocument().use { doc ->
+            PDDocument(ramCachePolicy()).use { doc ->
                 val total = imageUris.size.coerceAtLeast(1)
                 imageUris.forEachIndexed { idx, uri ->
                     coroutineContext.ensureActive()
                     val bmp = decodeOrientedBitmap(uri, 2400) ?: return@forEachIndexed
-                    val jpgBytes = ByteArrayOutputStream().use { bos ->
+                    val jpgBytes = ByteArrayOutputStream(RamBudget.DEFAULT_IO_BUFFER_BYTES).use { bos ->
                         bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(30, 100), bos)
                         bos.toByteArray()
                     }
@@ -861,7 +874,7 @@ class PdfEngine(
                 merger.addSource(f)
                 onProgress((i + 1).toFloat() / (pdfFiles.size + 1))
             }
-            merger.mergeDocuments(null)
+            merger.mergeDocuments(ramCachePolicy())
             onProgress(1f)
             storage.saveFileToNineTools(
                 sourceFile = tempOut,
@@ -884,8 +897,8 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val tempOut = storage.createTempWorkFile("pdf_split_", "pdf")
         try {
-            PDDocument.load(sourceFile).use { src ->
-                PDDocument().use { dst ->
+            PDDocument.load(sourceFile, ramCachePolicy()).use { src ->
+                PDDocument(ramCachePolicy()).use { dst ->
                     val total = pageIndicesZeroBased.size.coerceAtLeast(1)
                     pageIndicesZeroBased.forEachIndexed { idx, pIdx ->
                         coroutineContext.ensureActive()
@@ -920,8 +933,8 @@ class PdfEngine(
         val tempOut = storage.createTempWorkFile("pdf_comp_", "pdf")
         try {
             if (rasterizeAllPages) {
-                PDDocument.load(sourceFile).use { src ->
-                    PDDocument().use { dst ->
+                PDDocument.load(sourceFile, ramCachePolicy()).use { src ->
+                    PDDocument(ramCachePolicy()).use { dst ->
                         val count = src.numberOfPages.coerceAtLeast(1)
                         val targetWidth = when {
                             qualityPercent >= 80 -> 1600
@@ -935,7 +948,7 @@ class PdfEngine(
                             val page = PDPage(mediaBox)
                             dst.addPage(page)
                             if (bmp != null) {
-                                val jpg = ByteArrayOutputStream().use {
+                                val jpg = ByteArrayOutputStream(RamBudget.DEFAULT_IO_BUFFER_BYTES).use {
                                     bmp.compress(Bitmap.CompressFormat.JPEG, qualityPercent.coerceIn(25, 95), it)
                                     it.toByteArray()
                                 }
@@ -951,7 +964,7 @@ class PdfEngine(
                     }
                 }
             } else {
-                PDDocument.load(sourceFile).use { doc ->
+                PDDocument.load(sourceFile, ramCachePolicy()).use { doc ->
                     val count = doc.numberOfPages.coerceAtLeast(1)
                     for (i in 0 until count) {
                         coroutineContext.ensureActive()
@@ -962,7 +975,7 @@ class PdfEngine(
                                 val bmp = runCatching { obj.image }.getOrNull() ?: continue
                                 val maxSide = if (qualityPercent >= 75) 1600 else 1080
                                 val scaled = scaleBitmapIfNeeded(bmp, maxSide)
-                                val jpgBytes = ByteArrayOutputStream().use {
+                                val jpgBytes = ByteArrayOutputStream(RamBudget.DEFAULT_IO_BUFFER_BYTES).use {
                                     scaled.compress(Bitmap.CompressFormat.JPEG, qualityPercent.coerceIn(30, 92), it)
                                     it.toByteArray()
                                 }
@@ -998,7 +1011,7 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val tempOut = storage.createTempWorkFile("pdf_lock_", "pdf")
         try {
-            PDDocument.load(sourceFile).use { doc ->
+            PDDocument.load(sourceFile, ramCachePolicy()).use { doc ->
                 val ap = AccessPermission()
                 val spp = StandardProtectionPolicy(ownerPassword.ifBlank { userPassword }, userPassword, ap).apply {
                     encryptionKeyLength = 128
@@ -1027,7 +1040,7 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val tempOut = storage.createTempWorkFile("pdf_unlock_", "pdf")
         try {
-            PDDocument.load(sourceFile, password).use { doc ->
+            PDDocument.load(sourceFile, password, ramCachePolicy()).use { doc ->
                 doc.isAllSecurityToBeRemoved = true
                 doc.save(tempOut)
             }
@@ -1055,7 +1068,7 @@ class PdfEngine(
     ): SavedOutput = withContext(Dispatchers.IO) {
         val tempOut = storage.createTempWorkFile("pdf_meta_", "pdf")
         try {
-            PDDocument.load(sourceFile).use { doc ->
+            PDDocument.load(sourceFile, ramCachePolicy()).use { doc ->
                 val info = doc.documentInformation ?: PDDocumentInformation()
                 info.title = title
                 info.author = author
@@ -1088,7 +1101,7 @@ class PdfEngine(
         val ext = if (asPng) "png" else "jpg"
         val mime = if (asPng) "image/png" else "image/jpeg"
         val format = if (asPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        PDDocument.load(sourceFile).use { doc ->
+        PDDocument.load(sourceFile, ramCachePolicy()).use { doc ->
             val pages = doc.numberOfPages.coerceAtLeast(1)
             var imgIndex = 1
             for (i in 0 until pages) {
@@ -1098,7 +1111,7 @@ class PdfEngine(
                     val xObj = runCatching { res.getXObject(name) }.getOrNull()
                     if (xObj is PDImageXObject) {
                         val bmp = runCatching { xObj.image }.getOrNull() ?: continue
-                        val bytes = ByteArrayOutputStream().use {
+                        val bytes = ByteArrayOutputStream(RamBudget.DEFAULT_IO_BUFFER_BYTES).use {
                             bmp.compress(format, 92, it)
                             it.toByteArray()
                         }

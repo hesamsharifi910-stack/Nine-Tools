@@ -96,7 +96,7 @@ fun AudioConverterScreen(
     var fileName by remember { mutableStateOf("") }
     var fileSize by remember { mutableStateOf(0L) }
     var streamInfo by remember { mutableStateOf<AudioStreamInfo?>(null) }
-    var targetFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
+    var targetFormat by remember { mutableStateOf(AudioOutputFormat.MP3) }
     var qualityPreset by remember { mutableStateOf(defaultQuality) }
     var bitrateKbps by remember {
         mutableFloatStateOf(
@@ -202,19 +202,18 @@ fun AudioConverterScreen(
                 }
                 scope.launch {
                     val opId = OperationManager.start("تبدیل فرمت صوت", "Converting Audio")
-                    val tempPcm = storage.createTempWorkFile("aconv_", "pcm")
                     val tempOut = storage.createTempWorkFile("aconv_out_", targetFormat.ext)
-                    opState = OperationState.Processing(0.1f, "در حال رمزگشایی...", "Decoding audio...")
+                    opState = OperationState.Processing(0.08f, "در حال پردازش سریع در رم...", "Processing in RAM...")
                     try {
-                        val targetRate = if (targetFormat == AudioOutputFormat.OGG) 48000 else 44100
-                        pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = targetRate) { p ->
-                            opState = OperationState.Processing(p * 0.55f, "رمزگشایی PCM...", "Decoding ${(p * 100).roundToInt()}%...")
-                        }
-                        pcmEngine.encodePcmToFormat(
-                            tempPcm, tempOut, targetFormat,
-                            sampleRate = targetRate, bitrateBps = bitrateKbps.roundToInt() * 1000
+                        pcmEngine.transcodeUriToFile(
+                            uri = uri,
+                            outFile = tempOut,
+                            outputFormat = targetFormat,
+                            bitrateBps = bitrateKbps.roundToInt() * 1000
                         ) { p ->
-                            opState = OperationState.Processing(0.55f + p * 0.45f, "ساخت ${targetFormat.ext.uppercase()}...", "Encoding ${(p * 100).roundToInt()}%...")
+                            val msgFa = if (p < 0.55f) "رمزگشایی سریع..." else "ساخت ${targetFormat.ext.uppercase()}..."
+                            val msgEn = if (p < 0.55f) "Decoding ${(p * 100).roundToInt()}%..." else "Encoding ${(p * 100).roundToInt()}%..."
+                            opState = OperationState.Processing(p, msgFa, msgEn)
                         }
                         val saved = storage.saveFileToNineTools(
                             tempOut, StorageCategory.MUSIC, "convert",
@@ -229,7 +228,7 @@ fun AudioConverterScreen(
                     } catch (t: Throwable) {
                         opState = OperationState.Error(t.toAppError())
                     } finally {
-                        tempPcm.delete(); tempOut.delete()
+                        tempOut.delete()
                         OperationManager.finish(opId)
                     }
                 }
@@ -250,6 +249,7 @@ fun AudioConverterScreen(
 @Composable
 fun AudioMetadataScreen(
     tagEditor: AudioTagEditor,
+    pcmEngine: AudioPcmEngine,
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
     onOpenOutput: (SavedOutput) -> Unit,
@@ -286,22 +286,22 @@ fun AudioMetadataScreen(
             ) {
                 Icon(Icons.Filled.AudioFile, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(tr(lang, "انتخاب فایل صوتی (پیشنهاد: MP3)", "Select Audio File (MP3 for full ID3 write)"))
+                Text(tr(lang, "انتخاب فایل صوتی", "Select Audio File"))
             }
         }
 
         if (selectedUri != null) {
-            if (!meta.editable) {
+            if (meta.requiresMp3Conversion) {
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.AmberAccent.copy(alpha = 0.6f)) {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.CyanAccent.copy(alpha = 0.55f)) {
                         Text(
                             text = tr(
                                 lang,
-                                "فایل ${ext.uppercase()} انتخاب شده فقط برای مشاهده تگ‌ها است. نوشتن مستقیم ID3v2 بدون افت کیفیت در حال حاضر برای فایل‌های MP3 پشتیبانی می‌شود.",
-                                "Tag writing without re-encoding currently supports MP3 (ID3v2.3). ${ext.uppercase()} tags are shown read-only."
+                                "فایل ${ext.uppercase()} انتخاب شده هنگام ذخیره به‌صورت خودکار و سریع در رم به MP3 تبدیل و تگ‌گذاری می‌شود.",
+                                "${ext.uppercase()} audio will be automatically converted to MP3 in RAM with updated tags on save."
                             ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = NinePalette.AmberAccent
+                            color = NinePalette.CyanAccent
                         )
                     }
                 }
@@ -332,17 +332,32 @@ fun AudioMetadataScreen(
 
             item {
                 PrimaryStudioButton(
-                    text = tr(lang, "ذخیره تگ‌ها در فایل MP3", "Write ID3 Tags & Save"),
+                    text = tr(lang, "ذخیره تگ‌ها و خروجی MP3", "Save Tags (MP3)"),
                     icon = Icons.Filled.Save,
-                    enabled = meta.editable && opState !is OperationState.Processing,
+                    enabled = opState !is OperationState.Processing,
                     testTag = "save_audio_metadata_button"
                 ) {
                     val uri = selectedUri ?: return@PrimaryStudioButton
                     scope.launch {
-                        opState = OperationState.Processing(0.45f, "در حال نوشتن تگ‌های ID3v2...", "Writing ID3v2 tags...")
-                        val srcTemp = storage.copyUriToTempFile(uri, "id3_in_", "mp3")
+                        opState = OperationState.Processing(0.15f, "در حال آماده‌سازی تگ‌ها...", "Preparing audio tags...")
+                        val srcTemp = storage.createTempWorkFile("id3_in_", "mp3")
                         val outTemp = storage.createTempWorkFile("id3_out_", "mp3")
                         try {
+                            if (meta.requiresMp3Conversion) {
+                                pcmEngine.transcodeUriToFile(
+                                    uri = uri,
+                                    outFile = srcTemp,
+                                    outputFormat = AudioOutputFormat.MP3,
+                                    bitrateBps = 256_000
+                                ) { p ->
+                                    opState = OperationState.Processing(p * 0.8f, "تبدیل سریع به MP3...", "Converting ${(p * 100).roundToInt()}%...")
+                                }
+                            } else {
+                                val copied = storage.copyUriToTempFile(uri, "id3_raw_", "mp3")
+                                copied.copyTo(srcTemp, overwrite = true)
+                                copied.delete()
+                            }
+                            opState = OperationState.Processing(0.88f, "در حال نوشتن تگ‌های ID3v2...", "Writing ID3v2 tags...")
                             tagEditor.writeMp3MetadataAndCover(srcTemp, outTemp, meta, meta.coverArtBytes, removeCover = false)
                             val saved = storage.saveFileToNineTools(
                                 outTemp, StorageCategory.MUSIC, "metadata",
@@ -374,6 +389,7 @@ fun AudioMetadataScreen(
 @Composable
 fun AlbumArtChangerScreen(
     tagEditor: AudioTagEditor,
+    pcmEngine: AudioPcmEngine,
     storage: NineToolsStorage,
     historyRepository: HistoryRepository,
     onOpenOutput: (SavedOutput) -> Unit,
@@ -444,7 +460,7 @@ fun AlbumArtChangerScreen(
             ) {
                 Icon(Icons.Filled.AudioFile, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text(tr(lang, "انتخاب فایل موسیقی (MP3)", "Select Music File (MP3)"))
+                Text(tr(lang, "انتخاب فایل موسیقی", "Select Music File"))
             }
         }
 
@@ -491,19 +507,50 @@ fun AlbumArtChangerScreen(
                 }
             }
 
+            if (meta.requiresMp3Conversion) {
+                item {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), borderColor = NinePalette.CyanAccent.copy(alpha = 0.55f)) {
+                        Text(
+                            text = tr(
+                                lang,
+                                "فایل ${ext.uppercase()} انتخاب شده هنگام ذخیره کاور به‌صورت خودکار به MP3 تبدیل می‌شود.",
+                                "${ext.uppercase()} audio will be converted to MP3 automatically with the new cover art."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NinePalette.CyanAccent
+                        )
+                    }
+                }
+            }
+
             item {
                 PrimaryStudioButton(
                     text = tr(lang, "ذخیره فایل با کاور جدید", "Save Audio with Updated Cover"),
                     icon = Icons.Filled.Save,
-                    enabled = meta.editable && opState !is OperationState.Processing,
+                    enabled = opState !is OperationState.Processing,
                     testTag = "save_album_art_button"
                 ) {
                     val uri = audioUri ?: return@PrimaryStudioButton
                     scope.launch {
-                        opState = OperationState.Processing(0.45f, "در حال جایگذاری کاور بدون تغییر صدا...", "Embedding album art...")
-                        val srcTemp = storage.copyUriToTempFile(uri, "art_in_", "mp3")
+                        opState = OperationState.Processing(0.15f, "در حال آماده‌سازی کاور...", "Preparing album art...")
+                        val srcTemp = storage.createTempWorkFile("art_in_", "mp3")
                         val outTemp = storage.createTempWorkFile("art_out_", "mp3")
                         try {
+                            if (meta.requiresMp3Conversion) {
+                                pcmEngine.transcodeUriToFile(
+                                    uri = uri,
+                                    outFile = srcTemp,
+                                    outputFormat = AudioOutputFormat.MP3,
+                                    bitrateBps = 256_000
+                                ) { p ->
+                                    opState = OperationState.Processing(p * 0.8f, "تبدیل سریع به MP3...", "Converting ${(p * 100).roundToInt()}%...")
+                                }
+                            } else {
+                                val copied = storage.copyUriToTempFile(uri, "art_raw_", "mp3")
+                                copied.copyTo(srcTemp, overwrite = true)
+                                copied.delete()
+                            }
+                            opState = OperationState.Processing(0.88f, "در حال جایگذاری کاور...", "Embedding album art...")
                             tagEditor.writeMp3MetadataAndCover(
                                 srcTemp, outTemp, meta,
                                 coverArtBytes = newCoverBytes ?: meta.coverArtBytes,
@@ -514,7 +561,7 @@ fun AlbumArtChangerScreen(
                                 "${fileName.substringBeforeLast('.')}_cover", "mp3", "audio/mpeg"
                             )
                             historyRepository.recordSuccess(ToolCategory.MUSIC.id, "تغییر کاور موسیقی", "Album Art Changer", fileName, saved.fileName, saved.displayPath, saved.uri.toString(), saved.mimeType, saved.sizeBytes)
-                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "کاور موسیقی بدون آسیب به صدا ذخیره شد", "Cover art updated losslessly")
+                            opState = OperationState.Success(saved, saved.displayPath, saved.uri.toString(), "کاور موسیقی با موفقیت ذخیره شد", "Cover art updated & saved")
                         } catch (t: Throwable) {
                             opState = OperationState.Error(t.toAppError())
                         } finally {

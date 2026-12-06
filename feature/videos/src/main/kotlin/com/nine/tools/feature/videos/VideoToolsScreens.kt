@@ -320,7 +320,7 @@ fun VideoToAudioScreen(
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf("") }
     var info by remember { mutableStateOf<VideoFileInfo?>(null) }
-    var audioFormat by remember { mutableStateOf(AudioOutputFormat.M4A) }
+    var audioFormat by remember { mutableStateOf(AudioOutputFormat.MP3) }
     var qualityPreset by remember { mutableStateOf(QualityPreset.HIGH) }
     var bitrateKbps by remember { mutableFloatStateOf(qualityPreset.audioBitrateKbps()) }
     var opState by remember { mutableStateOf<OperationState<SavedOutput>>(OperationState.Idle) }
@@ -399,30 +399,26 @@ fun VideoToAudioScreen(
                 scope.launch {
                     val opId = OperationManager.start("استخراج صوت ویدئو", "Extracting Video Audio")
                     val tempAudio = storage.createTempWorkFile("v2a_", audioFormat.ext)
-                    val tempPcm = storage.createTempWorkFile("v2a_pcm_", "pcm")
-                    opState = OperationState.Processing(0.1f, "در حال استخراج ترک صوتی...", "Extracting audio track...")
+                    opState = OperationState.Processing(0.1f, "در حال استخراج سریع ترک صوتی...", "Extracting audio track...")
                     try {
                         if (audioFormat == AudioOutputFormat.M4A) {
                             media3.extractAudioOnly(uri, tempAudio) { p ->
                                 opState = OperationState.Processing(p, "در حال استخراج M4A...", "Extracting ${(p * 100).roundToInt()}%...")
                             }
                         } else {
-                            val targetRate = if (audioFormat == AudioOutputFormat.OGG) 48000 else 44100
-                            pcmEngine.decodeToPcmFile(uri, tempPcm, targetSampleRate = targetRate) { p ->
-                                opState = OperationState.Processing(p * 0.6f, "رمزگشایی صدا...", "Decoding audio...")
-                            }
-                            pcmEngine.encodePcmToFormat(
-                                pcmFile = tempPcm,
+                            pcmEngine.transcodeUriToFile(
+                                uri = uri,
                                 outFile = tempAudio,
                                 outputFormat = audioFormat,
-                                sampleRate = targetRate,
                                 bitrateBps = bitrateKbps.roundToInt() * 1000
                             ) { p ->
-                                opState = OperationState.Processing(0.6f + p * 0.4f, "ساخت فایل ${audioFormat.ext.uppercase()}...", "Encoding ${audioFormat.ext.uppercase()}...")
+                                val msgFa = if (p < 0.55f) "رمزگشایی سریع صدا..." else "ساخت فایل ${audioFormat.ext.uppercase()}..."
+                                val msgEn = if (p < 0.55f) "Decoding ${(p * 100).roundToInt()}%..." else "Encoding ${audioFormat.ext.uppercase()}..."
+                                opState = OperationState.Processing(p, msgFa, msgEn)
                             }
                         }
                         val saved = storage.saveFileToNineTools(
-                            tempAudio, StorageCategory.VIDEOS, "extract_audio",
+                            tempAudio, StorageCategory.MUSIC, "extract_audio",
                             "${fileName.substringBeforeLast('.')}_audio", audioFormat.ext, audioFormat.mimeType
                         )
                         historyRepository.recordSuccess(
@@ -433,7 +429,7 @@ fun VideoToAudioScreen(
                     } catch (t: Throwable) {
                         opState = OperationState.Error(t.toAppError())
                     } finally {
-                        tempAudio.delete(); tempPcm.delete()
+                        tempAudio.delete()
                         OperationManager.finish(opId)
                     }
                 }

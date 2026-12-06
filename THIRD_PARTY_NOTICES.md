@@ -15,9 +15,14 @@ It uses the following third-party components, each under its own license.
 | PdfBox-Android (com.tom-roush) | Apache-2.0 |
 | ARSCLib (REAndroid) | Apache-2.0 |
 | apksig (Android Open Source Project) | Apache-2.0 |
+| Jump3r (Java port of the LAME MP3 encoder) | LGPL-2.1 |
 | JUnit 4 (tests only, not shipped in the app) | EPL-1.0 |
 
 Apache License 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+Jump3r is used as an unmodified library for MP3 encoding and is licensed under the GNU LGPL v2.1
+(https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). Nine Tools is open source, so you can
+rebuild the app with a modified or replaced version of this library.
 
 ## Fonts (SIL Open Font License 1.1)
 
